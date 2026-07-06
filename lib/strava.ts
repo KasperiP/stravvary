@@ -27,6 +27,13 @@ export interface StravaActivity {
     suffer_score?: number
     start_date?: string // ISO date string, UTC
     start_date_local?: string
+    // Location — present on the DetailedActivity from GET /activities/{id} (and
+    // start/end latlng on summaries too). Used to fetch weather for Finland runs.
+    start_latlng?: [number, number] // [lat, lng]
+    end_latlng?: [number, number]
+    location_city?: string | null
+    location_state?: string | null
+    location_country?: string | null
     // Intra-activity detail — present on the DetailedActivity returned by
     // GET /activities/{id}, so these come free with the fetch we already make.
     splits_metric?: StravaSplit[]

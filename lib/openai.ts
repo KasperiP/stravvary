@@ -12,6 +12,7 @@ import type {
     StravaLap,
     StravaSplit,
 } from "./strava.js"
+import type { WeatherSummary } from "./weather.js"
 
 // A small reasoning-class model by default: it "thinks" before writing (sharper,
 // better-grounded analysis) while costing a fraction of the full-size models.
@@ -60,6 +61,7 @@ Ohjeet:
 - Kuvaa lyhyesti sykealueiden jakauma (heartrate_zones, minuutteja per alue), jos annettu, ja arvioi sopiiko jakauma harjoituksen ilmeiseen tarkoitukseen (peruskestävyys matalilla alueilla, kovat vedot ylemmillä). Kommentoi askeltiheyttä (cadence_spm) vain jos se poikkeaa selvästi tavanomaisesta.
 - Suhteuta luvut urheilijan viimeaikaiseen harjoitteluun ja käytä vertailulukuja: kerro esimerkiksi oliko vauhti kovempi vai kevyempi kuin saman lajin viime aikojen keskiarvo (annettu prosentteina), paljonko matkaa ja aikaa on kertynyt 7 ja 28 vuorokauden aikana, ja montako kovaa harjoitusta viikkoon on osunut. Sano selkeästi oliko tämä normaali, kovempi vai kevyempi kuin tavallisesti.
 - Kiinnitä huomiota harjoittelun tasapainoon. Jos kovia tai korkean sykkeen harjoituksia on viikon sisällä paljon, huomauta rakentavasti palautumisesta ja polarisaatiosta (kovat kovaa, kevyet kevyesti). Jos kuormitus on maltillista tai nousussa hallitusti, kannusta.
+- Jos säätiedot on annettu (weather), ota merkittävät olosuhteet huomioon — kova tuuli tai vastatuuli, kuumuus, pakkanen tai sade/liukkaus — silloin kun ne uskottavasti selittävät vauhtia tai sykettä. Älä ylitulkitse tavanomaista säätä äläkä mainitse sitä, ellei se ole olennaista.
 - Käytä vain annettuja lukuja äläkä keksi mitään. Jos jokin tieto puuttuu, jätä se mainitsematta. Jos annettua dataa on hyvin vähän tai se vaikuttaa epäuskottavalta (esim. matka tai kesto lähes nolla), älä sepitä analyysia vaan totea rehellisesti, ettei harjoituksesta ole juuri analysoitavaa.
 - Pituus: 4–7 tiivistä lausetta. Palauta pelkkä analyysiteksti, ei mitään muuta.`
 
@@ -116,10 +118,15 @@ function activityStats(activity: StravaActivity): Record<string, unknown> {
  * analysis; otherwise null. Lets the caller skip the OpenAI call on junk and
  * avoid fabricating an analysis of data that isn't real.
  */
-export function degenerateActivityNote(activity: StravaActivity): string | null {
+export function degenerateActivityNote(
+    activity: StravaActivity,
+): string | null {
     const dist = activity.distance ?? 0
     const time = activity.moving_time ?? 0
-    if (dist >= MIN_ANALYZABLE_DISTANCE_M || time >= MIN_ANALYZABLE_MOVING_SECONDS)
+    if (
+        dist >= MIN_ANALYZABLE_DISTANCE_M ||
+        time >= MIN_ANALYZABLE_MOVING_SECONDS
+    )
         return null
     const km = (dist / 1000).toFixed(1).replace(".", ",")
     const min = Math.round(time / 60)
@@ -140,16 +147,41 @@ export function buildAnalysisPayload(
     context: TrainingContext,
     athleteFirstName?: string,
     zones?: HrZoneBucket[] | null,
+    weather?: WeatherSummary | null,
 ): Record<string, unknown> {
     const currentActivity = activityStats(activity)
     // Real time-in-HR-zone, when the /zones call succeeded (best-effort upstream).
     const zoneMinutes = buildZones(zones)
     if (zoneMinutes) currentActivity.heartrate_zones = zoneMinutes
 
-    return {
+    const payload: Record<string, unknown> = {
         athlete_first_name: athleteFirstName ?? null,
         current_activity: currentActivity,
         training_context: context,
+    }
+    // Conditions during the run (Finland only, best-effort upstream) so the coach
+    // can attribute pace/HR to wind, heat, cold or rain when relevant.
+    if (weather) payload.weather = weatherPayload(weather)
+    return payload
+}
+
+/** Compact weather block for the prompt: the notable hour + run-window range. */
+function weatherPayload(w: WeatherSummary): Record<string, unknown> {
+    return {
+        conditions: w.conditionFi,
+        temperature_c: w.temperatureC,
+        wind_ms: w.windMs,
+        wind_gust_ms: w.windGustMs ?? null,
+        humidity_pct: w.humidityPct,
+        precipitation_mm: w.precipMm,
+        run_window: {
+            min_temp_c: w.window.minTempC,
+            max_temp_c: w.window.maxTempC,
+            max_wind_ms: w.window.maxWindMs,
+            max_gust_ms: w.window.maxGustMs,
+            total_precip_mm: w.window.totalPrecipMm,
+            dominant_conditions: w.window.dominantConditionFi,
+        },
     }
 }
 
@@ -158,12 +190,19 @@ export async function generateSummary(
     context: TrainingContext,
     athleteFirstName?: string,
     zones?: HrZoneBucket[] | null,
+    weather?: WeatherSummary | null,
 ): Promise<string> {
     const apiKey = process.env.OPENAI_API_KEY
     if (!apiKey)
         throw new Error("Missing required environment variable: OPENAI_API_KEY")
 
-    const payload = buildAnalysisPayload(activity, context, athleteFirstName, zones)
+    const payload = buildAnalysisPayload(
+        activity,
+        context,
+        athleteFirstName,
+        zones,
+        weather,
+    )
 
     const model = process.env.OPENAI_MODEL || DEFAULT_MODEL
     const reasoning = isReasoningModel(model)
@@ -267,7 +306,10 @@ function buildSplits(
         dropNulls({
             km: s.split,
             pace: paceMinPerKm(s.average_speed),
-            hr: s.average_heartrate != null ? Math.round(s.average_heartrate) : null,
+            hr:
+                s.average_heartrate != null
+                    ? Math.round(s.average_heartrate)
+                    : null,
             elev:
                 s.elevation_difference != null
                     ? Math.round(s.elevation_difference)
@@ -288,7 +330,10 @@ function buildLaps(laps?: StravaLap[]): Array<Record<string, unknown>> | null {
             lap: l.lap_index ?? i + 1,
             dist_km: l.distance != null ? (l.distance / 1000).toFixed(2) : null,
             pace: paceMinPerKm(l.average_speed),
-            hr: l.average_heartrate != null ? Math.round(l.average_heartrate) : null,
+            hr:
+                l.average_heartrate != null
+                    ? Math.round(l.average_heartrate)
+                    : null,
             cadence:
                 l.average_cadence != null
                     ? Math.round(l.average_cadence * 2)
@@ -328,9 +373,7 @@ function buildZones(
 
 /** Drop entries whose value is null/undefined so the JSON payload stays tight. */
 function dropNulls(obj: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(
-        Object.entries(obj).filter(([, v]) => v != null),
-    )
+    return Object.fromEntries(Object.entries(obj).filter(([, v]) => v != null))
 }
 
 function round(n: number, decimals: number): number {

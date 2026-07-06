@@ -16,11 +16,12 @@ import {
     StravaAuthError,
     updateActivityDescription,
 } from "../lib/strava.js"
+import { formatWeatherSection, getRunWeather } from "../lib/weather.js"
 
 const CONTEXT_WINDOW_DAYS = 28
 
 const MARKER = "🤖" // marks activities we already summarized, so we never double-process
-const SUMMARY_HEADER = `${MARKER} Robotti yhteenveto` // header line prepended to every summary
+const SUMMARY_HEADER = `${MARKER} Automaattinen yhteenveto` // header line prepended to every summary
 
 interface StravaWebhookEvent {
     object_type?: string
@@ -106,6 +107,14 @@ async function processActivity(activityId: number): Promise<void> {
         return
     }
 
+    // Weather for the run's location/time (Finland only). Best-effort — never let
+    // a weather hiccup block the summary. Fetched here so it's available on both
+    // the normal and the degenerate-recording paths.
+    const weather = await getRunWeather(activity).catch((err: unknown) => {
+        console.warn("[webhook] Could not fetch weather", err)
+        return null
+    })
+
     // Broken/test recordings (near-zero distance and duration) get an honest note
     // instead of a fabricated analysis — and we skip the context + OpenAI calls.
     let body = degenerateActivityNote(activity)
@@ -143,12 +152,18 @@ async function processActivity(activityId: number): Promise<void> {
             context,
             athlete?.firstname,
             zones,
+            weather,
         )
     }
 
-    // Always lead the robot block with the header (blank line between them); if the
-    // athlete already wrote a description, keep it and put the robot block below it.
-    const summaryBlock = `${SUMMARY_HEADER}\n\n${body}`
+    // Compose the robot block: header, the optional "🌤️ Sää" weather section, then
+    // the "🏃 Treeni" analysis — sections separated by a blank line. If the athlete
+    // already wrote a description, keep it and put the robot block below it.
+    const sections = [SUMMARY_HEADER]
+    if (weather) sections.push(formatWeatherSection(weather))
+    sections.push(`🏃 Treeni\n${body}`)
+    const summaryBlock = sections.join("\n\n")
+
     const newDescription = activity.description
         ? `${activity.description}\n\n${summaryBlock}`
         : summaryBlock
