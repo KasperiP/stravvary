@@ -16,6 +16,7 @@ import {
     StravaAuthError,
     updateActivityDescription,
 } from "../lib/strava.js"
+import { notifyProcessingFailed, notifySummaryAdded } from "../lib/telegram.js"
 import { formatWeatherSection, getRunWeather } from "../lib/weather.js"
 
 const CONTEXT_WINDOW_DAYS = 28
@@ -67,20 +68,30 @@ export default async function handler(
 
         if (shouldProcess) {
             const activityId = event.object_id as number
+            const startedAt = Date.now()
             waitUntil(
-                processActivity(activityId).catch((err: unknown) => {
-                    if (err instanceof StravaAuthError) {
-                        console.error(
-                            `[webhook] Auth is broken — activity ${activityId} skipped. ` +
-                                `Re-authorize at /api/auth. ${err.message}`,
-                        )
-                    } else {
-                        console.error(
-                            `[webhook] Failed to process activity ${activityId}`,
-                            err,
-                        )
-                    }
-                }),
+                processActivity(activityId, startedAt).catch(
+                    async (err: unknown) => {
+                        const isAuthError = err instanceof StravaAuthError
+                        if (isAuthError) {
+                            console.error(
+                                `[webhook] Auth is broken — activity ${activityId} skipped. ` +
+                                    `Re-authorize at /api/auth. ${err.message}`,
+                            )
+                        } else {
+                            console.error(
+                                `[webhook] Failed to process activity ${activityId}`,
+                                err,
+                            )
+                        }
+                        await notifyProcessingFailed({
+                            activityId,
+                            error: err,
+                            isAuthError,
+                            elapsedMs: Date.now() - startedAt,
+                        })
+                    },
+                ),
             )
         }
         return
@@ -91,7 +102,10 @@ export default async function handler(
 
 // ---------------------------------------------------------------------------
 
-async function processActivity(activityId: number): Promise<void> {
+async function processActivity(
+    activityId: number,
+    startedAt: number,
+): Promise<void> {
     const accessToken = await getAccessToken()
     const activity = await getActivity(activityId, accessToken)
 
@@ -170,6 +184,16 @@ async function processActivity(activityId: number): Promise<void> {
 
     await updateActivityDescription(activityId, newDescription, accessToken)
     console.log(`[webhook] Added AI summary to activity ${activityId}`)
+
+    // Forward the summary to Telegram with the total processing time. Best-effort
+    // and self-contained: notifySummaryAdded never throws, so a Telegram hiccup
+    // can't turn a successful write into a spurious failure notification.
+    await notifySummaryAdded({
+        activityId,
+        activityName: activity.name,
+        summary: summaryBlock,
+        elapsedMs: Date.now() - startedAt,
+    })
 }
 
 /** Vercel usually parses JSON bodies for us, but be defensive about strings. */

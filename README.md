@@ -64,6 +64,8 @@ Then in the Vercel dashboard (Project → Settings → Environment Variables) ad
 | `OPENAI_MODEL` | optional, defaults to `gpt-5.4-mini` |
 | `OPENAI_REASONING_EFFORT` | optional; `none`/`low`/`medium`/`high`/`xhigh`, defaults to `medium` |
 | `STRAVA_ATHLETE_ID` | optional; if set, only that athlete's activities are processed |
+| `TELEGRAM_BOT_TOKEN` | optional; Telegram bot token (from @BotFather) to also receive the summary/errors |
+| `TELEGRAM_CHAT_ID` | optional; the chat to notify — set alongside `TELEGRAM_BOT_TOKEN` |
 | `STRAVA_REFRESH_TOKEN` | you'll get this in step 3 |
 
 Redeploy after adding variables.
@@ -130,6 +132,7 @@ The code is defensive about all three:
 
 - Strava allows **one webhook subscription per API app**, and it receives events for all athletes who authorized your app (for personal use, that's just you).
 - Background work uses `waitUntil` from `@vercel/functions`, so the webhook responds within Strava's 2-second limit while processing continues.
+- **Optional Telegram notifications:** set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (see `.env.example`) to also receive the added summary on success, and an error message on failure — both with the total processing time. It's best-effort with no new dependencies (`lib/telegram.ts`): unset the vars to disable it, and a Telegram hiccup never affects the Strava write. Failures include a distinct hint when Strava auth needs re-authorizing at `/api/auth`.
 - To change the summary style/language, edit the prompt in `lib/openai.ts` (`SYSTEM_PROMPT` / `generateSummary`). The training-context aggregation (window sizes, intensity thresholds) lives in `lib/context.ts`.
 - Broken/test recordings (near-zero distance **and** duration) skip the AI call and get a short honest "nothing to analyze" note instead of a fabricated analysis. The thresholds are `MIN_ANALYZABLE_DISTANCE_M` / `MIN_ANALYZABLE_MOVING_SECONDS` in `lib/openai.ts`.
 - The default model is `gpt-5.4-mini`, a small reasoning ("thinking") model — sharp, well-grounded analysis at a fraction of the cost (see [Cost](#cost)). Reasoning depth defaults to `medium`; override it with `OPENAI_REASONING_EFFORT` (`none`/`low`/`medium`/`high`/`xhigh`). Override the model with `OPENAI_MODEL` (e.g. `gpt-5.5` for more depth) — the code auto-detects reasoning models (o-series / `gpt-5`+) and sends the right request shape (`max_completion_tokens` + `reasoning_effort`, no custom `temperature`); pointing it at `gpt-4o` transparently falls back to the classic `max_tokens` + `temperature` shape. See `isReasoningModel` in `lib/openai.ts`.
