@@ -217,10 +217,10 @@ async function processActivity(
  */
 function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
     const credits: string[] = []
-    if (hasWeather) credits.push("Säätiedot: Ilmatieteen laitos")
     if (usedAi) credits.push("Automaattinen yhteenveto")
+    if (hasWeather) credits.push("Säätiedot: Ilmatieteen laitos")
     return credits.length
-        ? `${MARKER} ${credits.join(" · ")}`
+        ? `${MARKER} ${credits.join(" / ")}`
         : `${MARKER} Automaattinen merkintä`
 }
 

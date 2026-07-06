@@ -102,16 +102,18 @@ export async function getRunWeather(
     return toSummary(chosen, hours, cityLabel(activity))
 }
 
-/** Render the one-row weather line: emoji, city, temp, condition, wind, humidity, precip. */
+/**
+ * Render the one-row weather line: emoji, temp, condition, wind, humidity,
+ * precip. The 💨/💧/precip emojis act as field dividers, so fields are joined by a
+ * plain space; only the temp↔condition pair (no emoji between them) gets a comma.
+ */
 export function formatWeatherLine(w: WeatherSummary): string {
     const parts: string[] = []
-    if (w.city) parts.push(w.city)
-    parts.push(tempFi(w.temperatureC))
-    parts.push(w.conditionFi)
+    parts.push(`${tempFi(w.temperatureC)}, ${w.conditionFi}`)
     parts.push(`💨 ${w.windMs} m/s`)
     parts.push(`💧 ${w.humidityPct} %`)
     parts.push(precipLine(w.smartSymbol, w.precipMm, w.temperatureC))
-    return `${w.emoji} ${parts.join(" • ")}`
+    return `${w.emoji} ${parts.join(" ")}`
 }
 
 // --- FMI fetch/parse -------------------------------------------------------

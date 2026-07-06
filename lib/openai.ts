@@ -69,7 +69,7 @@ Ohjeet:
 - Kiinnitä huomiota harjoittelun tasapainoon. Jos kovia tai korkean sykkeen harjoituksia on viikon sisällä paljon, huomauta rakentavasti palautumisesta ja polarisaatiosta (kovat kovaa, kevyet kevyesti). Jos kuormitus on maltillista tai nousussa hallitusti, kannusta.
 - Jos säätiedot on annettu (weather), ota merkittävät olosuhteet huomioon — kova tuuli tai vastatuuli, kuumuus, pakkanen tai sade/liukkaus — silloin kun ne uskottavasti selittävät vauhtia tai sykettä. Älä ylitulkitse tavanomaista säätä äläkä mainitse sitä, ellei se ole olennaista.
 - Käytä vain annettuja lukuja äläkä keksi mitään. Jos jokin tieto puuttuu, jätä se mainitsematta. Jos annettua dataa on hyvin vähän tai se vaikuttaa epäuskottavalta (esim. matka tai kesto lähes nolla), älä sepitä analyysia vaan totea rehellisesti, ettei harjoituksesta ole juuri analysoitavaa.
-- Pituus: 4–7 tiivistä lausetta. Palauta pelkkä analyysiteksti, ei mitään muuta.`
+- Pituus: 3–5 tiivistä lausetta. Palauta pelkkä analyysiteksti, ei mitään muuta.`
 
 const USER_INSTRUCTION =
     "Analysoi seuraava harjoitus urheilijan viimeaikaisen harjoittelun valossa ja " +
