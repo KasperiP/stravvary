@@ -17,13 +17,58 @@ export interface StravaActivity {
     elapsed_time?: number
     total_elevation_gain?: number
     average_speed?: number
+    max_speed?: number
     has_heartrate?: boolean
     average_heartrate?: number
     max_heartrate?: number
+    average_cadence?: number // for runs, steps/min per leg (≈ half of full cadence)
     average_watts?: number
+    calories?: number
     suffer_score?: number
     start_date?: string // ISO date string, UTC
     start_date_local?: string
+    // Intra-activity detail — present on the DetailedActivity returned by
+    // GET /activities/{id}, so these come free with the fetch we already make.
+    splits_metric?: StravaSplit[]
+    laps?: StravaLap[]
+    best_efforts?: StravaBestEffort[]
+}
+
+/** One per-kilometre split (Strava `splits_metric`). */
+export interface StravaSplit {
+    split: number // 1-based index
+    distance?: number
+    moving_time?: number
+    average_speed?: number
+    elevation_difference?: number
+    average_heartrate?: number
+}
+
+/** One lap — manual or auto (Strava `laps`). Exposes interval/rep execution. */
+export interface StravaLap {
+    lap_index?: number
+    name?: string
+    distance?: number
+    moving_time?: number
+    average_speed?: number
+    average_heartrate?: number
+    average_cadence?: number
+    total_elevation_gain?: number
+}
+
+/** A best effort within a run (fastest 1k/5k/… — Strava `best_efforts`). */
+export interface StravaBestEffort {
+    name?: string
+    distance?: number
+    elapsed_time?: number
+    pr_rank?: number | null // 1/2/3 for a top-3 all-time PR, else null
+}
+
+/** One time-in-zone bucket from GET /activities/{id}/zones. */
+export interface HrZoneBucket {
+    min: number
+    max: number
+    time: number // seconds spent in [min, max)
 }
 
 /** The subset of the Strava athlete profile we read (from GET /athlete). */
@@ -167,6 +212,34 @@ export async function getActivity(
         )
     }
     return (await resp.json()) as StravaActivity
+}
+
+interface ZoneSet {
+    type?: string // "heartrate" | "power"
+    distribution_buckets?: HrZoneBucket[]
+}
+
+/**
+ * Fetch the activity's heart-rate time-in-zone buckets (GET /activities/{id}/zones).
+ *
+ * Best-effort: returns null if the call fails or the athlete has no configured HR
+ * zones / this activity has no HR zone set. Callers must treat null as "unavailable"
+ * — it must never break the summary, which is why the webhook wraps it in a catch.
+ */
+export async function getActivityZones(
+    activityId: number,
+    accessToken: string,
+): Promise<HrZoneBucket[] | null> {
+    const resp = await fetchWithRetry(
+        `${API_BASE}/activities/${activityId}/zones`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+    )
+    if (!resp.ok) return null
+
+    const zones = (await resp.json()) as ZoneSet[]
+    const hr = zones.find((z) => z.type === "heartrate")
+    const buckets = hr?.distribution_buckets
+    return buckets && buckets.length > 0 ? buckets : null
 }
 
 // In-instance athlete-profile cache. The name never changes mid-deploy, so we

@@ -1,10 +1,15 @@
 import { waitUntil } from "@vercel/functions"
 import type { VercelRequest, VercelResponse } from "@vercel/node"
 import { buildTrainingContext } from "../lib/context.js"
-import { generateSummary } from "../lib/openai.js"
+import {
+    degenerateActivityNote,
+    generateSummary,
+    isRunSport,
+} from "../lib/openai.js"
 import {
     getAccessToken,
     getActivity,
+    getActivityZones,
     getAthlete,
     listAthleteActivities,
     type StravaActivity,
@@ -92,28 +97,58 @@ async function processActivity(activityId: number): Promise<void> {
     // Skip if we already added a summary (belt-and-suspenders with the create-only filter).
     if (activity.description?.includes(MARKER)) return
 
-    // Pull recent-training context (name + last 28 days) so the summary can reason
-    // about patterns, not just this one workout. Both are best-effort: if either
-    // call fails we still generate a summary from whatever we have.
-    const now = new Date()
-    const after = Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400
-    const [athlete, recent] = await Promise.all([
-        getAthlete(accessToken).catch((err: unknown) => {
-            console.warn("[webhook] Could not fetch athlete profile", err)
-            return null
-        }),
-        listAthleteActivities(accessToken, { after }).catch((err: unknown) => {
-            console.warn("[webhook] Could not fetch recent activities", err)
-            return [] as StravaActivity[]
-        }),
-    ])
+    // This app analyzes running only — skip rides, swims, etc. entirely (no write).
+    const sport = activity.sport_type ?? activity.type
+    if (!isRunSport(sport)) {
+        console.log(
+            `[webhook] Activity ${activityId} is ${sport ?? "unknown"}, not a run — skipping`,
+        )
+        return
+    }
 
-    const context = buildTrainingContext(activity, recent, now)
-    const summary = await generateSummary(activity, context, athlete?.firstname)
+    // Broken/test recordings (near-zero distance and duration) get an honest note
+    // instead of a fabricated analysis — and we skip the context + OpenAI calls.
+    let body = degenerateActivityNote(activity)
+    if (body == null) {
+        // Pull recent-training context (name + last 28 days) and this run's HR
+        // time-in-zone so the summary can reason about patterns and intensity, not
+        // just this one workout. All best-effort: if any call fails we still
+        // generate a summary from whatever we have.
+        const now = new Date()
+        const after =
+            Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400
+        const [athlete, recent, zones] = await Promise.all([
+            getAthlete(accessToken).catch((err: unknown) => {
+                console.warn("[webhook] Could not fetch athlete profile", err)
+                return null
+            }),
+            listAthleteActivities(accessToken, { after }).catch(
+                (err: unknown) => {
+                    console.warn(
+                        "[webhook] Could not fetch recent activities",
+                        err,
+                    )
+                    return [] as StravaActivity[]
+                },
+            ),
+            getActivityZones(activityId, accessToken).catch((err: unknown) => {
+                console.warn("[webhook] Could not fetch HR zones", err)
+                return null
+            }),
+        ])
 
-    // Always lead the robot block with the header; if the athlete already wrote
-    // a description, keep it and put the robot block below it.
-    const summaryBlock = `${SUMMARY_HEADER}\n${summary}`
+        const context = buildTrainingContext(activity, recent, now)
+        body = await generateSummary(
+            activity,
+            context,
+            athlete?.firstname,
+            zones,
+        )
+    }
+
+    // Always lead the robot block with the header (blank line between them); if the
+    // athlete already wrote a description, keep it and put the robot block below it.
+    const summaryBlock = `${SUMMARY_HEADER}\n\n${body}`
     const newDescription = activity.description
         ? `${activity.description}\n\n${summaryBlock}`
         : summaryBlock

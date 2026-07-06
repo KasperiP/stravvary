@@ -5,23 +5,63 @@
 
 import type { TrainingContext } from "./context.js"
 import { fetchWithRetry } from "./http.js"
-import type { StravaActivity } from "./strava.js"
+import type {
+    HrZoneBucket,
+    StravaActivity,
+    StravaBestEffort,
+    StravaLap,
+    StravaSplit,
+} from "./strava.js"
 
-const DEFAULT_MODEL = "gpt-4o"
+// A small reasoning-class model by default: it "thinks" before writing (sharper,
+// better-grounded analysis) while costing a fraction of the full-size models.
+// Override with OPENAI_MODEL (e.g. gpt-5.5 for more depth, or gpt-4o for a classic
+// chat model).
+const DEFAULT_MODEL = "gpt-5.4-mini"
+
+/** Reasoning depth for reasoning-class models: none|low|medium|high|xhigh. */
+const DEFAULT_REASONING_EFFORT = "medium"
+
+/**
+ * Upper bound on generated tokens for reasoning models. Hidden reasoning tokens
+ * count against this, so keep it generous — a tight cap can be spent entirely on
+ * reasoning and return empty visible text.
+ */
+const MAX_COMPLETION_TOKENS = 4000
 
 /** Sports where pace (min/km) is the natural metric rather than km/h. */
 const FOOT_SPORTS = new Set(["Run", "TrailRun", "VirtualRun", "Walk", "Hike"])
 
-const SYSTEM_PROMPT = `Olet kokenut ja analyyttinen kestävyysurheilun valmentaja, joka kirjoittaa lyhyitä harjoitusanalyyseja suomeksi Strava-kuvaukseen.
+/** Sports we treat as "a run" — the only activities this app analyzes. */
+const RUN_SPORTS = new Set(["Run", "TrailRun", "VirtualRun"])
+
+/** True if the activity is a run (the app skips everything else). */
+export function isRunSport(sport?: string): boolean {
+    return sport != null && RUN_SPORTS.has(sport)
+}
+
+// Below both of these an activity has essentially no distance AND no duration —
+// a broken/aborted/test recording, not something worth analyzing. Both must be
+// tiny to trip the guard, so a legit 0 km / long-duration session (e.g. an
+// indoor trainer ride) still takes the normal path.
+const MIN_ANALYZABLE_DISTANCE_M = 300
+const MIN_ANALYZABLE_MOVING_SECONDS = 120
+
+const SYSTEM_PROMPT = `Olet kokenut ja analyyttinen kestävyysurheilun valmentaja, joka kirjoittaa lyhyitä, tietopohjaisia harjoitusanalyyseja suomeksi Strava-kuvaukseen vaativalle juoksijalle.
 
 Sävy: asiantunteva, ammattimainen ja rakentava — kuin oikea valmentaja, joka tuntee urheilijan taustan. Älä liioittele tai hehkuta. Ei hymiöitä, emojeita, hashtageja eikä otsikoita.
 
 Ohjeet:
 - Viittaa urheilijaan etunimellä ja taivuta se luonnolliseen suomen kieleen (esim. Kasperi → "Kasperin vauhti", "Kasperille"). Jos etunimeä ei ole annettu, kirjoita neutraalisti ilman nimeä.
-- Tulkitse annetut numerot kuin valmentaja: kommentoi vauhtia, sykettä, matkaa, nousua ja kuormitusta suhteessa urheilijan viime aikojen harjoituksiin (7 ja 28 vuorokauden konteksti). Kerro esimerkiksi oliko tämä normaalia, kovempaa vai kevyempää vauhtia kuin tavallisesti.
+- Ole konkreettinen ja perustele havainnot numeroilla. Nosta esiin muutama tämän harjoituksen olennainen luku (esim. matka, vauhti, keski- ja maksimisyke, nousumetrit, suhteellinen rasitus) ja puno ne lauseisiin luontevasti — älä listaa niitä irrallisina.
+- Analysoi vauhdinjako kilometrisplittien (splits) perusteella: oliko juoksu tasavauhtinen, kiihtyvä (negatiivinen splitti) vai hidastuiko se loppua kohti (positiivinen splitti). Mainitse selkeät kiihdytykset tai vauhdin romahdukset ja suhteuta ne sykkeeseen ja maastonmuotoihin (splittien nousumetrit).
+- Jos mukana on useampi kierros (laps), tulkitse vetojen/intervallien toteutus: vetojen vauhdin ja sykkeen tasaisuus veto vedolta, sykkeen nousu sarjan aikana ja se, kevenikö vauhti loppua kohti. Yksittäistä koko juoksun mittaista kierrosta ei tarvitse käsitellä erikseen.
+- Jos harjoituksessa syntyi hyvä osamatka-aika tai henkilökohtainen ennätys (best_efforts, pr_rank = 1/2/3), nosta se esiin.
+- Kuvaa lyhyesti sykealueiden jakauma (heartrate_zones, minuutteja per alue), jos annettu, ja arvioi sopiiko jakauma harjoituksen ilmeiseen tarkoitukseen (peruskestävyys matalilla alueilla, kovat vedot ylemmillä). Kommentoi askeltiheyttä (cadence_spm) vain jos se poikkeaa selvästi tavanomaisesta.
+- Suhteuta luvut urheilijan viimeaikaiseen harjoitteluun ja käytä vertailulukuja: kerro esimerkiksi oliko vauhti kovempi vai kevyempi kuin saman lajin viime aikojen keskiarvo (annettu prosentteina), paljonko matkaa ja aikaa on kertynyt 7 ja 28 vuorokauden aikana, ja montako kovaa harjoitusta viikkoon on osunut. Sano selkeästi oliko tämä normaali, kovempi vai kevyempi kuin tavallisesti.
 - Kiinnitä huomiota harjoittelun tasapainoon. Jos kovia tai korkean sykkeen harjoituksia on viikon sisällä paljon, huomauta rakentavasti palautumisesta ja polarisaatiosta (kovat kovaa, kevyet kevyesti). Jos kuormitus on maltillista tai nousussa hallitusti, kannusta.
-- Käytä vain annettuja tietoja. Älä keksi lukuja. Jos jokin tieto puuttuu, jätä se mainitsematta.
-- Pituus: 3–6 tiivistä lausetta. Palauta pelkkä analyysiteksti, ei mitään muuta.`
+- Käytä vain annettuja lukuja äläkä keksi mitään. Jos jokin tieto puuttuu, jätä se mainitsematta. Jos annettua dataa on hyvin vähän tai se vaikuttaa epäuskottavalta (esim. matka tai kesto lähes nolla), älä sepitä analyysia vaan totea rehellisesti, ettei harjoituksesta ole juuri analysoitavaa.
+- Pituus: 4–7 tiivistä lausetta. Palauta pelkkä analyysiteksti, ei mitään muuta.`
 
 const USER_INSTRUCTION =
     "Analysoi seuraava harjoitus urheilijan viimeaikaisen harjoittelun valossa ja " +
@@ -52,30 +92,109 @@ function activityStats(activity: StravaActivity): Record<string, unknown> {
             : null,
         average_heartrate: activity.average_heartrate ?? null,
         max_heartrate: activity.max_heartrate ?? null,
+        // Strava reports run cadence per leg; double it for full steps/min.
+        cadence_spm:
+            activity.average_cadence != null
+                ? Math.round(activity.average_cadence * 2)
+                : null,
         average_watts: activity.average_watts ?? null,
+        calories: activity.calories ?? null,
         suffer_score: activity.suffer_score ?? null,
         start_date_local: activity.start_date_local ?? null,
+        // Intra-activity detail — the real substance of a running analysis.
+        splits: buildSplits(activity.splits_metric),
+        laps: buildLaps(activity.laps),
+        best_efforts: buildBestEfforts(activity.best_efforts),
     }
-    // Drop nulls so the prompt stays tight.
-    return Object.fromEntries(
-        Object.entries(stats).filter(([, v]) => v != null),
+    // Drop nulls (incl. empty split/lap/effort blocks) so the prompt stays tight.
+    return dropNulls(stats)
+}
+
+/**
+ * If the activity is a broken/test recording (near-zero distance AND near-zero
+ * moving time), return a short honest Finnish note to use in place of an AI
+ * analysis; otherwise null. Lets the caller skip the OpenAI call on junk and
+ * avoid fabricating an analysis of data that isn't real.
+ */
+export function degenerateActivityNote(activity: StravaActivity): string | null {
+    const dist = activity.distance ?? 0
+    const time = activity.moving_time ?? 0
+    if (dist >= MIN_ANALYZABLE_DISTANCE_M || time >= MIN_ANALYZABLE_MOVING_SECONDS)
+        return null
+    const km = (dist / 1000).toFixed(1).replace(".", ",")
+    const min = Math.round(time / 60)
+    return (
+        `Tämä tallenne näyttää keskeneräiseltä tai virheelliseltä ` +
+        `(${km} km, ${min} min) — ei analysoitavaa harjoitusdataa.`
     )
+}
+
+/**
+ * Assemble the JSON payload sent to the model: the athlete's name, this run's
+ * stats (incl. per-km splits, laps and best efforts, and — when available — HR
+ * time-in-zone), and the recent-training context. Pure; exported so the payload
+ * can be inspected/tested without making an API call.
+ */
+export function buildAnalysisPayload(
+    activity: StravaActivity,
+    context: TrainingContext,
+    athleteFirstName?: string,
+    zones?: HrZoneBucket[] | null,
+): Record<string, unknown> {
+    const currentActivity = activityStats(activity)
+    // Real time-in-HR-zone, when the /zones call succeeded (best-effort upstream).
+    const zoneMinutes = buildZones(zones)
+    if (zoneMinutes) currentActivity.heartrate_zones = zoneMinutes
+
+    return {
+        athlete_first_name: athleteFirstName ?? null,
+        current_activity: currentActivity,
+        training_context: context,
+    }
 }
 
 export async function generateSummary(
     activity: StravaActivity,
     context: TrainingContext,
     athleteFirstName?: string,
+    zones?: HrZoneBucket[] | null,
 ): Promise<string> {
     const apiKey = process.env.OPENAI_API_KEY
     if (!apiKey)
         throw new Error("Missing required environment variable: OPENAI_API_KEY")
 
-    const payload = {
-        athlete_first_name: athleteFirstName ?? null,
-        current_activity: activityStats(activity),
-        training_context: context,
-    }
+    const payload = buildAnalysisPayload(activity, context, athleteFirstName, zones)
+
+    const model = process.env.OPENAI_MODEL || DEFAULT_MODEL
+    const reasoning = isReasoningModel(model)
+
+    const messages = [
+        { role: "system", content: SYSTEM_PROMPT },
+        {
+            role: "user",
+            content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
+        },
+    ]
+
+    // Reasoning models (gpt-5+, o-series) and classic chat models take different
+    // request shapes: reasoning models use `max_completion_tokens` + a
+    // `reasoning_effort` and reject a custom `temperature`; gpt-4o-class models
+    // use `max_tokens` + `temperature`.
+    const requestBody: Record<string, unknown> = reasoning
+        ? {
+              model,
+              messages,
+              max_completion_tokens: MAX_COMPLETION_TOKENS,
+              reasoning_effort:
+                  process.env.OPENAI_REASONING_EFFORT ||
+                  DEFAULT_REASONING_EFFORT,
+          }
+        : {
+              model,
+              messages,
+              max_tokens: 500,
+              temperature: 0.7,
+          }
 
     const resp = await fetchWithRetry(
         "https://api.openai.com/v1/chat/completions",
@@ -85,25 +204,10 @@ export async function generateSummary(
                 "Content-Type": "application/json",
                 Authorization: `Bearer ${apiKey}`,
             },
-            body: JSON.stringify({
-                model: process.env.OPENAI_MODEL || DEFAULT_MODEL,
-                // gpt-4o accepts max_tokens + temperature. NOTE: gpt-5-class
-                // reasoning models want `max_completion_tokens` and reject a
-                // custom temperature — adjust these two fields if you point
-                // OPENAI_MODEL at one of those.
-                max_tokens: 500,
-                temperature: 0.7,
-                messages: [
-                    { role: "system", content: SYSTEM_PROMPT },
-                    {
-                        role: "user",
-                        content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
-                    },
-                ],
-            }),
+            body: JSON.stringify(requestBody),
         },
-        // Generation can take a few seconds; give it room and retry overloads.
-        { timeoutMs: 30_000, retries: 2 },
+        // Reasoning models think before answering, so allow more time; retry overloads.
+        { timeoutMs: reasoning ? 60_000 : 30_000, retries: 2 },
     )
 
     if (!resp.ok) {
@@ -121,6 +225,11 @@ export async function generateSummary(
 
 // --- helpers ---------------------------------------------------------------
 
+/** OpenAI reasoning models (o-series, gpt-5+) need the reasoning request shape. */
+function isReasoningModel(model: string): boolean {
+    return /^(o\d|gpt-5)/i.test(model)
+}
+
 function isFootSport(sport?: string): boolean {
     return sport != null && FOOT_SPORTS.has(sport)
 }
@@ -136,4 +245,95 @@ function paceMinPerKm(speed?: number): string | null {
         sec = 0
     }
     return `${min}:${String(sec).padStart(2, "0")}`
+}
+
+/** Format a duration in seconds as "M:SS" (or "H:MM:SS" past an hour). */
+function secToClock(sec?: number): string | null {
+    if (sec == null || sec <= 0) return null
+    const s = Math.round(sec)
+    const h = Math.floor(s / 3600)
+    const m = Math.floor((s % 3600) / 60)
+    const ss = String(s % 60).padStart(2, "0")
+    if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${ss}`
+    return `${m}:${ss}`
+}
+
+/** Per-km splits → compact `{ km, pace, hr, elev }`, or null when absent. */
+function buildSplits(
+    splits?: StravaSplit[],
+): Array<Record<string, unknown>> | null {
+    if (!splits || splits.length === 0) return null
+    const out = splits.map((s) =>
+        dropNulls({
+            km: s.split,
+            pace: paceMinPerKm(s.average_speed),
+            hr: s.average_heartrate != null ? Math.round(s.average_heartrate) : null,
+            elev:
+                s.elevation_difference != null
+                    ? Math.round(s.elevation_difference)
+                    : null,
+        }),
+    )
+    return out.length > 0 ? out : null
+}
+
+/**
+ * Laps → compact `{ lap, dist_km, pace, hr, cadence }`, or null. Only surfaced
+ * when there's more than one lap; a lone lap just mirrors the whole activity.
+ */
+function buildLaps(laps?: StravaLap[]): Array<Record<string, unknown>> | null {
+    if (!laps || laps.length <= 1) return null
+    const out = laps.map((l, i) =>
+        dropNulls({
+            lap: l.lap_index ?? i + 1,
+            dist_km: l.distance != null ? (l.distance / 1000).toFixed(2) : null,
+            pace: paceMinPerKm(l.average_speed),
+            hr: l.average_heartrate != null ? Math.round(l.average_heartrate) : null,
+            cadence:
+                l.average_cadence != null
+                    ? Math.round(l.average_cadence * 2)
+                    : null,
+        }),
+    )
+    return out.length > 0 ? out : null
+}
+
+/** Best efforts → compact `{ name, time, pr_rank }`, or null when absent. */
+function buildBestEfforts(
+    efforts?: StravaBestEffort[],
+): Array<Record<string, unknown>> | null {
+    if (!efforts || efforts.length === 0) return null
+    const out = efforts
+        .map((e) =>
+            dropNulls({
+                name: e.name ?? null,
+                time: secToClock(e.elapsed_time),
+                pr_rank: e.pr_rank ?? null,
+            }),
+        )
+        .filter((e) => e.time != null)
+    return out.length > 0 ? out : null
+}
+
+/** HR time-in-zone buckets → `{ zone, minutes }` for zones with any time. */
+function buildZones(
+    buckets?: HrZoneBucket[] | null,
+): Array<Record<string, unknown>> | null {
+    if (!buckets || buckets.length === 0) return null
+    const out = buckets
+        .map((b, i) => ({ zone: i + 1, minutes: round(b.time / 60, 1) }))
+        .filter((z) => z.minutes > 0)
+    return out.length > 0 ? out : null
+}
+
+/** Drop entries whose value is null/undefined so the JSON payload stays tight. */
+function dropNulls(obj: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(
+        Object.entries(obj).filter(([, v]) => v != null),
+    )
+}
+
+function round(n: number, decimals: number): number {
+    const factor = 10 ** decimals
+    return Math.round(n * factor) / factor
 }

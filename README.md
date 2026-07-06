@@ -1,22 +1,44 @@
 # Strava AI Summary
 
-A tiny Vercel app (2 TypeScript serverless functions, no framework) that listens for new Strava activities via webhook and appends an AI-generated summary to the activity description using the OpenAI API.
+A tiny Vercel app (2 TypeScript serverless functions, no framework) that listens for new Strava **runs** via webhook and appends an AI-generated coaching analysis to the activity description using the OpenAI API. It is running-focused: other activity types (rides, swims, …) are ignored.
 
-The summary is a short **Finnish** coaching-style analysis: it refers to the athlete by first name and reasons about the workout in the context of the last 7 and 28 days of training (pace vs. normal, weekly intensity load, recovery balance) rather than describing the single activity in isolation.
+The summary is a short **Finnish** coaching-style analysis: it refers to the athlete by first name and reasons about the run using its **per-kilometre splits, laps, best efforts and heart-rate time-in-zone**, set against the last 7 and 28 days of training (pace vs. normal, weekly intensity load, recovery balance) — rather than describing the single activity in isolation.
 
 Written in TypeScript (strict, NodeNext). Type-check locally with `pnpm install && pnpm typecheck`; Vercel compiles the functions on deploy.
 
 ## How it works
 
-1. You finish a workout → Strava sends a `create` event to `/api/webhook`
+1. You finish a run → Strava sends a `create` event to `/api/webhook`
 2. The function acks immediately, then in the background:
    - refreshes your Strava access token
-   - fetches the activity stats
-   - fetches your name and your last 28 days of activities to build a training context (weekly/monthly load, intensity distribution, pace vs. your normal)
-   - asks OpenAI for a short Finnish coaching analysis of the workout in that context
+   - fetches the activity (its per-km splits, laps and best efforts come free in this response)
+   - **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`) — nothing is written for other sports
+   - fetches this run's heart-rate time-in-zone, your name, and your last 28 days of activities to build a training context (weekly/monthly load, intensity distribution, pace vs. your normal)
+   - asks OpenAI for a short Finnish coaching analysis — pacing/splits, interval execution, best efforts and zone distribution — of the run in that context
    - appends it to the description (marked with 🤖 so it never double-processes)
 
 Only `create` events are processed — `update` events are ignored on purpose, otherwise editing the description would trigger an infinite loop.
+
+## Cost
+
+One OpenAI call per run, on the default model **`gpt-5.4-mini`** (a small reasoning model) at `reasoning_effort=medium`. Rough per-run token usage:
+
+| | Input tokens (system prompt + run data + context) | Output tokens (visible text + hidden reasoning) |
+|---|---|---|
+| Typical run | ~2,000 | ~2,000 |
+| Range | ~1,500 (short easy) – ~3,000 (long / interval) | ~1,000 – ~4,000 (the `max_completion_tokens` cap) |
+
+At gpt-5.4-mini standard pricing — **$0.75 / 1M input, $4.50 / 1M output** (OpenAI API pricing, retrieved 2026-07-06):
+
+```
+cost per run ≈ (input_tokens × $0.75 + output_tokens × $4.50) / 1,000,000
+```
+
+- **Typical ≈ $0.01 per run** (~$0.0015 input + ~$0.009 output).
+- Realistic range ≈ **$0.006 – $0.02 per run**. At ~20 runs/month that's **~$0.2/month**.
+- Output (mostly hidden reasoning) dominates, so the biggest levers are lowering `OPENAI_REASONING_EFFORT` (`medium` → `low`) or pointing `OPENAI_MODEL` at a bigger model like `gpt-5.5` (≈7× the cost) for more depth. Prompt caching ($0.075/1M input) barely moves the total since output dominates.
+
+These are estimates — hidden reasoning tokens vary per run, and prices change, so re-check against [current OpenAI pricing](https://openai.com/api/pricing/).
 
 ## Setup
 
@@ -39,7 +61,8 @@ Then in the Vercel dashboard (Project → Settings → Environment Variables) ad
 | `STRAVA_CLIENT_SECRET` | from step 1 |
 | `STRAVA_VERIFY_TOKEN` | any random string you invent |
 | `OPENAI_API_KEY` | from https://platform.openai.com/api-keys |
-| `OPENAI_MODEL` | optional, defaults to `gpt-4o` |
+| `OPENAI_MODEL` | optional, defaults to `gpt-5.4-mini` |
+| `OPENAI_REASONING_EFFORT` | optional; `none`/`low`/`medium`/`high`/`xhigh`, defaults to `medium` |
 | `STRAVA_ATHLETE_ID` | optional; if set, only that athlete's activities are processed |
 | `STRAVA_REFRESH_TOKEN` | you'll get this in step 3 |
 
@@ -108,4 +131,5 @@ The code is defensive about all three:
 - Strava allows **one webhook subscription per API app**, and it receives events for all athletes who authorized your app (for personal use, that's just you).
 - Background work uses `waitUntil` from `@vercel/functions`, so the webhook responds within Strava's 2-second limit while processing continues.
 - To change the summary style/language, edit the prompt in `lib/openai.ts` (`SYSTEM_PROMPT` / `generateSummary`). The training-context aggregation (window sizes, intensity thresholds) lives in `lib/context.ts`.
-- The default model is `gpt-4o`. If you point `OPENAI_MODEL` at a gpt-5-class reasoning model, note that those expect `max_completion_tokens` instead of `max_tokens` and may reject a custom `temperature` — see the comment in `lib/openai.ts`.
+- Broken/test recordings (near-zero distance **and** duration) skip the AI call and get a short honest "nothing to analyze" note instead of a fabricated analysis. The thresholds are `MIN_ANALYZABLE_DISTANCE_M` / `MIN_ANALYZABLE_MOVING_SECONDS` in `lib/openai.ts`.
+- The default model is `gpt-5.4-mini`, a small reasoning ("thinking") model — sharp, well-grounded analysis at a fraction of the cost (see [Cost](#cost)). Reasoning depth defaults to `medium`; override it with `OPENAI_REASONING_EFFORT` (`none`/`low`/`medium`/`high`/`xhigh`). Override the model with `OPENAI_MODEL` (e.g. `gpt-5.5` for more depth) — the code auto-detects reasoning models (o-series / `gpt-5`+) and sends the right request shape (`max_completion_tokens` + `reasoning_effort`, no custom `temperature`); pointing it at `gpt-4o` transparently falls back to the classic `max_tokens` + `temperature` shape. See `isReasoningModel` in `lib/openai.ts`.
