@@ -20,6 +20,11 @@ import type { WeatherSummary } from "./weather.js"
 // chat model).
 const DEFAULT_MODEL = "gpt-5.4-mini"
 
+/** The model generateSummary will use (env override or the default). */
+function resolveModel(): string {
+    return process.env.OPENAI_MODEL || DEFAULT_MODEL
+}
+
 /** Reasoning depth for reasoning-class models: none|low|medium|high|xhigh. */
 const DEFAULT_REASONING_EFFORT = "medium"
 
@@ -58,7 +63,8 @@ Ohjeet:
 - Analysoi vauhdinjako kilometrisplittien (splits) perusteella: oliko juoksu tasavauhtinen, kiihtyvä (negatiivinen splitti) vai hidastuiko se loppua kohti (positiivinen splitti). Mainitse selkeät kiihdytykset tai vauhdin romahdukset ja suhteuta ne sykkeeseen ja maastonmuotoihin (splittien nousumetrit).
 - Jos mukana on useampi kierros (laps), tulkitse vetojen/intervallien toteutus: vetojen vauhdin ja sykkeen tasaisuus veto vedolta, sykkeen nousu sarjan aikana ja se, kevenikö vauhti loppua kohti. Yksittäistä koko juoksun mittaista kierrosta ei tarvitse käsitellä erikseen.
 - Jos harjoituksessa syntyi hyvä osamatka-aika tai henkilökohtainen ennätys (best_efforts, pr_rank = 1/2/3), nosta se esiin.
-- Kuvaa lyhyesti sykealueiden jakauma (heartrate_zones, minuutteja per alue), jos annettu, ja arvioi sopiiko jakauma harjoituksen ilmeiseen tarkoitukseen (peruskestävyys matalilla alueilla, kovat vedot ylemmillä). Kommentoi askeltiheyttä (cadence_spm) vain jos se poikkeaa selvästi tavanomaisesta.
+- Käytä suomalaisen kestävyysharjoittelun tehoalueluokittelua ja nimeä tehoalueet lyhenteillä: PK1 ja PK2 (peruskestävyys), VK1 ja VK2 (vauhtikestävyys) sekä MK (maksimikestävyys). Suhteuta syke annettuun maksimisykkeen arvioon (training_context.hr_max_reference) suunnilleen näin: PK1 noin 65–75 %, PK2 noin 75–82 %, VK1 (aerobinen kynnys) noin 82–88 %, VK2 (anaerobinen kynnys) noin 88–92 % ja MK (maksimaalinen, VO2max) noin 92–100 % maksimisykkeestä. Päättele harjoituksen luonne (esim. PK2-lenkki, VK1-tempo, VK2-vetoja, MK-intervalleja) sykkeen, vauhdin ja mahdollisten kierrosten perusteella ja käytä näitä termejä analyysissa.
+- Kuvaa lyhyesti sykealueiden jakauma (heartrate_zones, minuutteja per alue), jos annettu, käyttäen PK/VK/MK-termejä, ja arvioi sopiiko jakauma harjoituksen ilmeiseen tarkoitukseen (peruskestävyys alemmilla alueilla, kovat vedot VK2–MK-alueilla). Kommentoi askeltiheyttä (cadence_spm) vain jos se poikkeaa selvästi tavanomaisesta.
 - Suhteuta luvut urheilijan viimeaikaiseen harjoitteluun ja käytä vertailulukuja: kerro esimerkiksi oliko vauhti kovempi vai kevyempi kuin saman lajin viime aikojen keskiarvo (annettu prosentteina), paljonko matkaa ja aikaa on kertynyt 7 ja 28 vuorokauden aikana, ja montako kovaa harjoitusta viikkoon on osunut. Sano selkeästi oliko tämä normaali, kovempi vai kevyempi kuin tavallisesti.
 - Kiinnitä huomiota harjoittelun tasapainoon. Jos kovia tai korkean sykkeen harjoituksia on viikon sisällä paljon, huomauta rakentavasti palautumisesta ja polarisaatiosta (kovat kovaa, kevyet kevyesti). Jos kuormitus on maltillista tai nousussa hallitusti, kannusta.
 - Jos säätiedot on annettu (weather), ota merkittävät olosuhteet huomioon — kova tuuli tai vastatuuli, kuumuus, pakkanen tai sade/liukkaus — silloin kun ne uskottavasti selittävät vauhtia tai sykettä. Älä ylitulkitse tavanomaista säätä äläkä mainitse sitä, ellei se ole olennaista.
@@ -204,7 +210,7 @@ export async function generateSummary(
         weather,
     )
 
-    const model = process.env.OPENAI_MODEL || DEFAULT_MODEL
+    const model = resolveModel()
     const reasoning = isReasoningModel(model)
 
     const messages = [

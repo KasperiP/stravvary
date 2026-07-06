@@ -17,12 +17,15 @@ import {
     updateActivityDescription,
 } from "../lib/strava.js"
 import { notifyProcessingFailed, notifySummaryAdded } from "../lib/telegram.js"
-import { formatWeatherSection, getRunWeather } from "../lib/weather.js"
+import { formatWeatherLine, getRunWeather } from "../lib/weather.js"
 
 const CONTEXT_WINDOW_DAYS = 28
 
 const MARKER = "🤖" // marks activities we already summarized, so we never double-process
-const SUMMARY_HEADER = `${MARKER} Automaattinen yhteenveto` // header line prepended to every summary
+
+// The runner's date of birth (ISO YYYY-MM-DD), used to derive an age-based max-HR
+// estimate for training-zone classification. Override with the RUNNER_DOB env var.
+const DEFAULT_RUNNER_DOB = "2002-01-30"
 
 interface StravaWebhookEvent {
     object_type?: string
@@ -131,8 +134,12 @@ async function processActivity(
 
     // Broken/test recordings (near-zero distance and duration) get an honest note
     // instead of a fabricated analysis — and we skip the context + OpenAI calls.
-    let body = degenerateActivityNote(activity)
-    if (body == null) {
+    const degenerate = degenerateActivityNote(activity)
+    let body: string
+    let usedAi = false
+    if (degenerate != null) {
+        body = degenerate
+    } else {
         // Pull recent-training context (name + last 28 days) and this run's HR
         // time-in-zone so the summary can reason about patterns and intensity, not
         // just this one workout. All best-effort: if any call fails we still
@@ -160,7 +167,12 @@ async function processActivity(
             }),
         ])
 
-        const context = buildTrainingContext(activity, recent, now)
+        const context = buildTrainingContext(
+            activity,
+            recent,
+            now,
+            resolveRunnerDob(),
+        )
         body = await generateSummary(
             activity,
             context,
@@ -168,15 +180,17 @@ async function processActivity(
             zones,
             weather,
         )
+        usedAi = true
     }
 
-    // Compose the robot block: header, the optional "🌤️ Sää" weather section, then
-    // the "🏃 Treeni" analysis — sections separated by a blank line. If the athlete
+    // Compose the block: one-row weather (optional), the AI analysis (no title),
+    // then a credits/marker finisher — blank line between each. If the athlete
     // already wrote a description, keep it and put the robot block below it.
-    const sections = [SUMMARY_HEADER]
-    if (weather) sections.push(formatWeatherSection(weather))
-    sections.push(`🏃 Treeni\n${body}`)
-    const summaryBlock = sections.join("\n\n")
+    const parts: string[] = []
+    if (weather) parts.push(formatWeatherLine(weather))
+    parts.push(body)
+    parts.push(buildFinisher(Boolean(weather), usedAi))
+    const summaryBlock = parts.join("\n\n")
 
     const newDescription = activity.description
         ? `${activity.description}\n\n${summaryBlock}`
@@ -194,6 +208,31 @@ async function processActivity(
         summary: summaryBlock,
         elapsedMs: Date.now() - startedAt,
     })
+}
+
+/**
+ * Credits + robot-marker line that closes every summary. The 🤖 MARKER also serves
+ * as the "already processed" guard (see the check in processActivity), so this line
+ * is always present — even for a degenerate recording with no weather.
+ */
+function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
+    const credits: string[] = []
+    if (hasWeather) credits.push("Säätiedot: Ilmatieteen laitos")
+    if (usedAi) credits.push("AI-yhteenveto")
+    return credits.length
+        ? `${MARKER} ${credits.join(" · ")}`
+        : `${MARKER} Automaattinen merkintä`
+}
+
+/**
+ * The runner's date of birth as a Date, from RUNNER_DOB (ISO YYYY-MM-DD) or the
+ * default. Falls back to the default if the env value can't be parsed.
+ */
+function resolveRunnerDob(): Date {
+    const raw = process.env.RUNNER_DOB || DEFAULT_RUNNER_DOB
+    const parsed = new Date(raw)
+    if (Number.isNaN(parsed.getTime())) return new Date(DEFAULT_RUNNER_DOB)
+    return parsed
 }
 
 /** Vercel usually parses JSON bodies for us, but be defensive about strings. */

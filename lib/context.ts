@@ -39,11 +39,21 @@ export interface SportComparison {
 
 export interface TrainingContext {
     /**
-     * Estimated max HR, taken as the highest max_heartrate observed across the
-     * athlete's own recent sessions. Heuristic — the app has no access to the
-     * athlete's configured HR zones.
+     * Measured max HR: the highest max_heartrate observed across the athlete's
+     * own recent sessions (including today). A lower bound on the true max —
+     * null if no recent session recorded HR.
      */
     hr_max_estimate: number | null
+    /** Athlete's age in whole years, derived from their date of birth, or null. */
+    age: number | null
+    /** Age-based max HR estimate (Tanaka: 208 − 0.7 × age), or null. */
+    hr_max_age_estimate: number | null
+    /**
+     * Max HR to use for zone/intensity reasoning: the higher of the measured
+     * peak (`hr_max_estimate`) and the age-based estimate (`hr_max_age_estimate`).
+     * Null only when neither is available.
+     */
+    hr_max_reference: number | null
     /** Whether the workout being summarized is itself a hard session. */
     current_is_high_intensity: boolean
     /** Windows exclude the current activity, so counts are "besides this one". */
@@ -57,6 +67,7 @@ export function buildTrainingContext(
     current: StravaActivity,
     recent: StravaActivity[],
     now: Date,
+    dob: Date | null = null,
 ): TrainingContext {
     const nowMs = now.getTime()
     const past = recent.filter((a) => a.id !== current.id)
@@ -70,15 +81,23 @@ export function buildTrainingContext(
     const window28 = past.filter((a) => within(a, 28))
     const window7 = past.filter((a) => within(a, 7))
 
-    // Estimate HR max from the athlete's own recent data (including today), since
-    // we don't have their configured zones.
-    const hrMax = estimateHrMax([current, ...window28])
+    // Reference HR max for zone/intensity reasoning: the higher of the measured
+    // recent peak and an age-based estimate (Tanaka). The age-based value anchors
+    // zone classification even when no recent session recorded a near-max HR; the
+    // measured peak wins when the athlete has actually gone higher than the formula.
+    const hrMaxObserved = estimateHrMax([current, ...window28])
+    const age = dob != null ? ageOn(dob, now) : null
+    const hrMaxAge = age != null ? Math.round(208 - 0.7 * age) : null
+    const hrMaxRef = higherOf(hrMaxObserved, hrMaxAge)
 
     return {
-        hr_max_estimate: hrMax,
-        current_is_high_intensity: isHighIntensity(current, hrMax),
-        window_7d: computeWindow(window7, 7, hrMax),
-        window_28d: computeWindow(window28, 28, hrMax),
+        hr_max_estimate: hrMaxObserved,
+        age,
+        hr_max_age_estimate: hrMaxAge,
+        hr_max_reference: hrMaxRef,
+        current_is_high_intensity: isHighIntensity(current, hrMaxRef),
+        window_7d: computeWindow(window7, 7, hrMaxRef),
+        window_28d: computeWindow(window28, 28, hrMaxRef),
         comparison_same_sport_28d: buildComparison(current, window28),
     }
 }
@@ -193,6 +212,30 @@ function buildComparison(
 }
 
 // --- small helpers ---------------------------------------------------------
+
+/**
+ * Whole years from `dob` to `on`, adjusted for whether the birthday has passed.
+ * Uses UTC fields so it stays consistent with a `new Date("YYYY-MM-DD")` DOB
+ * (which parses as UTC midnight), regardless of the host timezone.
+ */
+function ageOn(dob: Date, on: Date): number {
+    let age = on.getUTCFullYear() - dob.getUTCFullYear()
+    const monthDelta = on.getUTCMonth() - dob.getUTCMonth()
+    if (
+        monthDelta < 0 ||
+        (monthDelta === 0 && on.getUTCDate() < dob.getUTCDate())
+    ) {
+        age--
+    }
+    return age
+}
+
+/** The larger of two nullable numbers, or whichever is non-null (null if both are). */
+function higherOf(a: number | null, b: number | null): number | null {
+    if (a == null) return b
+    if (b == null) return a
+    return Math.max(a, b)
+}
 
 function activityTimeMs(a: StravaActivity): number | null {
     const iso = a.start_date ?? a.start_date_local

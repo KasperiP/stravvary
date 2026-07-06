@@ -2,8 +2,8 @@
 //
 // We fetch the forecaster-edited weather forecast — which also serves recent past
 // hours — at the run's coordinates, pick the most notable hour across the run's
-// window, and render a Finnish "🌤️ Sää" section. The same data is also fed to the
-// OpenAI coach (see lib/openai.ts) so it can account for wind/heat/cold/rain.
+// window, and render a compact one-row Finnish weather line. The same data is also
+// fed to the OpenAI coach (see lib/openai.ts) so it can account for wind/heat/cold/rain.
 //
 // FMI Open Data needs no API key. WFS 2.0.0, XML response.
 //   https://en.ilmatieteenlaitos.fi/open-data
@@ -102,13 +102,16 @@ export async function getRunWeather(
     return toSummary(chosen, hours, cityLabel(activity))
 }
 
-/** Render the 3-line "🌤️ Sää" section (title included). */
-export function formatWeatherSection(w: WeatherSummary): string {
-    const cityPart = w.city ? `${w.city} • ` : ""
-    const line1 = `${w.emoji} ${cityPart}${tempFi(w.temperatureC)} • ${w.conditionFi}`
-    const line2 = `💨 Tuuli ${w.windMs} m/s • 💧 Kosteus ${w.humidityPct} %`
-    const line3 = precipLine(w.smartSymbol, w.precipMm, w.temperatureC)
-    return `🌤️ Sää\n${line1}\n${line2}\n${line3}`
+/** Render the one-row weather line: emoji, city, temp, condition, wind, humidity, precip. */
+export function formatWeatherLine(w: WeatherSummary): string {
+    const parts: string[] = []
+    if (w.city) parts.push(w.city)
+    parts.push(tempFi(w.temperatureC))
+    parts.push(w.conditionFi)
+    parts.push(`💨 ${w.windMs} m/s`)
+    parts.push(`💧 ${w.humidityPct} %`)
+    parts.push(precipLine(w.smartSymbol, w.precipMm, w.temperatureC))
+    return `${w.emoji} ${parts.join(" • ")}`
 }
 
 // --- FMI fetch/parse -------------------------------------------------------
