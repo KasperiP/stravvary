@@ -1,0 +1,219 @@
+// Aggregates recent Strava activity into a compact "training context" so the
+// summary model can reason about patterns (weekly load, intensity distribution,
+// pace vs. the athlete's own normal) instead of a single isolated workout.
+//
+// Pure functions, no I/O. Everything is null-safe because the /athlete/activities
+// list returns the lighter SummaryActivity shape — HR, relative effort (suffer
+// score) and power are present only when they were actually recorded.
+
+import type { StravaActivity } from "./strava.js"
+
+const DAY_MS = 86_400_000
+/** Relative-effort threshold used to classify intensity when HR is unavailable. */
+const HIGH_SUFFER_SCORE = 100
+
+export interface WindowStats {
+    days: number
+    activity_count: number
+    /** Activity count keyed by sport_type. */
+    by_sport: Record<string, number>
+    distance_km: number
+    moving_time_h: number
+    elevation_gain_m: number
+    /** Sum of Strava relative effort (suffer_score); null if none recorded. */
+    total_relative_effort: number | null
+    /** Sessions classified as hard — see `isHighIntensity`. */
+    high_intensity_sessions: number
+}
+
+export interface SportComparison {
+    sport_type: string
+    /** How many recent same-sport sessions the baseline averages over. */
+    sample_size: number
+    speed_vs_recent_avg_pct: number | null
+    avg_hr_delta_bpm: number | null
+    distance_vs_recent_avg_pct: number | null
+    /** Speed within ±3% of the recent same-sport average. */
+    pace_is_typical: boolean | null
+}
+
+export interface TrainingContext {
+    /**
+     * Estimated max HR, taken as the highest max_heartrate observed across the
+     * athlete's own recent sessions. Heuristic — the app has no access to the
+     * athlete's configured HR zones.
+     */
+    hr_max_estimate: number | null
+    /** Whether the workout being summarized is itself a hard session. */
+    current_is_high_intensity: boolean
+    /** Windows exclude the current activity, so counts are "besides this one". */
+    window_7d: WindowStats
+    window_28d: WindowStats
+    comparison_same_sport_28d: SportComparison | null
+}
+
+/** Build the training context for `current` given the athlete's `recent` list. */
+export function buildTrainingContext(
+    current: StravaActivity,
+    recent: StravaActivity[],
+    now: Date,
+): TrainingContext {
+    const nowMs = now.getTime()
+    const past = recent.filter((a) => a.id !== current.id)
+
+    const within = (a: StravaActivity, days: number): boolean => {
+        const t = activityTimeMs(a)
+        if (t == null) return false
+        return t >= nowMs - days * DAY_MS && t <= nowMs
+    }
+
+    const window28 = past.filter((a) => within(a, 28))
+    const window7 = past.filter((a) => within(a, 7))
+
+    // Estimate HR max from the athlete's own recent data (including today), since
+    // we don't have their configured zones.
+    const hrMax = estimateHrMax([current, ...window28])
+
+    return {
+        hr_max_estimate: hrMax,
+        current_is_high_intensity: isHighIntensity(current, hrMax),
+        window_7d: computeWindow(window7, 7, hrMax),
+        window_28d: computeWindow(window28, 28, hrMax),
+        comparison_same_sport_28d: buildComparison(current, window28),
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+function computeWindow(
+    activities: StravaActivity[],
+    days: number,
+    hrMax: number | null,
+): WindowStats {
+    let distance = 0
+    let moving = 0
+    let elevation = 0
+    let effortSum = 0
+    let effortCount = 0
+    let highIntensity = 0
+    const by_sport: Record<string, number> = {}
+
+    for (const a of activities) {
+        distance += a.distance ?? 0
+        moving += a.moving_time ?? 0
+        elevation += a.total_elevation_gain ?? 0
+        if (a.suffer_score != null) {
+            effortSum += a.suffer_score
+            effortCount++
+        }
+        if (isHighIntensity(a, hrMax)) highIntensity++
+        const sport = a.sport_type ?? a.type ?? "Unknown"
+        by_sport[sport] = (by_sport[sport] ?? 0) + 1
+    }
+
+    return {
+        days,
+        activity_count: activities.length,
+        by_sport,
+        distance_km: round(distance / 1000, 1),
+        moving_time_h: round(moving / 3600, 1),
+        elevation_gain_m: Math.round(elevation),
+        total_relative_effort: effortCount > 0 ? Math.round(effortSum) : null,
+        high_intensity_sessions: highIntensity,
+    }
+}
+
+/**
+ * Classify a session as hard. Prefer HR relative to the athlete's own estimated
+ * max (max ≥ 90% or average ≥ 85%); fall back to relative effort when HR is
+ * missing; otherwise treat it as not-hard (unknown).
+ */
+function isHighIntensity(a: StravaActivity, hrMax: number | null): boolean {
+    if (hrMax != null && hrMax > 0) {
+        if (a.max_heartrate != null && a.max_heartrate >= 0.9 * hrMax) return true
+        if (a.average_heartrate != null && a.average_heartrate >= 0.85 * hrMax)
+            return true
+        // Has HR data but below the thresholds → genuinely not hard.
+        if (a.max_heartrate != null || a.average_heartrate != null) return false
+    }
+    if (a.suffer_score != null) return a.suffer_score >= HIGH_SUFFER_SCORE
+    return false
+}
+
+function estimateHrMax(activities: StravaActivity[]): number | null {
+    let max: number | null = null
+    for (const a of activities) {
+        if (a.max_heartrate != null && (max == null || a.max_heartrate > max)) {
+            max = a.max_heartrate
+        }
+    }
+    return max
+}
+
+/** Compare the current activity to recent same-sport sessions. */
+function buildComparison(
+    current: StravaActivity,
+    baseline: StravaActivity[],
+): SportComparison | null {
+    const sport = current.sport_type ?? current.type
+    if (!sport) return null
+
+    const peers = baseline.filter((a) => (a.sport_type ?? a.type) === sport)
+    if (peers.length === 0) return null
+
+    const avgSpeed = avg(peers.map((a) => a.average_speed))
+    const avgHr = avg(peers.map((a) => a.average_heartrate))
+    const avgDist = avg(peers.map((a) => a.distance))
+
+    const speed_vs_recent_avg_pct =
+        current.average_speed != null && avgSpeed != null && avgSpeed > 0
+            ? round((current.average_speed / avgSpeed - 1) * 100, 1)
+            : null
+    const avg_hr_delta_bpm =
+        current.average_heartrate != null && avgHr != null
+            ? Math.round(current.average_heartrate - avgHr)
+            : null
+    const distance_vs_recent_avg_pct =
+        current.distance != null && avgDist != null && avgDist > 0
+            ? round((current.distance / avgDist - 1) * 100, 1)
+            : null
+    const pace_is_typical =
+        speed_vs_recent_avg_pct != null
+            ? Math.abs(speed_vs_recent_avg_pct) <= 3
+            : null
+
+    return {
+        sport_type: sport,
+        sample_size: peers.length,
+        speed_vs_recent_avg_pct,
+        avg_hr_delta_bpm,
+        distance_vs_recent_avg_pct,
+        pace_is_typical,
+    }
+}
+
+// --- small helpers ---------------------------------------------------------
+
+function activityTimeMs(a: StravaActivity): number | null {
+    const iso = a.start_date ?? a.start_date_local
+    if (!iso) return null
+    const t = Date.parse(iso)
+    return Number.isNaN(t) ? null : t
+}
+
+function avg(values: Array<number | undefined>): number | null {
+    let sum = 0
+    let count = 0
+    for (const v of values) {
+        if (v != null) {
+            sum += v
+            count++
+        }
+    }
+    return count > 0 ? sum / count : null
+}
+
+function round(n: number, decimals: number): number {
+    const factor = 10 ** decimals
+    return Math.round(n * factor) / factor
+}
