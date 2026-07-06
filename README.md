@@ -53,32 +53,35 @@ Open `https://your-app.vercel.app/api/auth` in a browser, click "Authorize" on S
 
 ### 4. Create the webhook subscription
 
-Run this once from your terminal:
+Once the app is deployed and your `.env` has `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_VERIFY_TOKEN` and `APP_BASE_URL` (see `.env.example`), run the helper:
 
 ```bash
+scripts/webhook.sh          # create the subscription
+scripts/webhook.sh list     # show the current subscription
+scripts/webhook.sh delete <id>
+```
+
+Strava calls your endpoint with a validation GET (answered by `api/webhook.ts`) and returns a subscription `id`. Done — record a workout and the summary appears in the description within a few seconds. Strava allows only **one** subscription per app, so if `create` reports one already exists, `list` then `delete <id>` and retry.
+
+<details>
+<summary>Equivalent raw curl commands</summary>
+
+```bash
+# create
 curl -X POST https://www.strava.com/api/v3/push_subscriptions \
   -F client_id=YOUR_CLIENT_ID \
   -F client_secret=YOUR_CLIENT_SECRET \
   -F callback_url=https://your-app.vercel.app/api/webhook \
   -F verify_token=YOUR_STRAVA_VERIFY_TOKEN
-```
 
-Strava will call your endpoint with a validation GET, and you should get back a JSON response containing a subscription `id`. Done — record a workout and the summary appears in the description within a few seconds.
-
-### Useful commands
-
-Check your subscription:
-
-```bash
+# list
 curl -G https://www.strava.com/api/v3/push_subscriptions \
   -d client_id=YOUR_CLIENT_ID -d client_secret=YOUR_CLIENT_SECRET
-```
 
-Delete it:
-
-```bash
+# delete
 curl -X DELETE "https://www.strava.com/api/v3/push_subscriptions/SUB_ID?client_id=YOUR_CLIENT_ID&client_secret=YOUR_CLIENT_SECRET"
 ```
+</details>
 
 ## Keeping it running (does it work "infinitely"?)
 
