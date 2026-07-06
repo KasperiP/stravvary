@@ -21,7 +21,7 @@ import { formatWeatherLine, getRunWeather } from "../lib/weather.js"
 
 const CONTEXT_WINDOW_DAYS = 28
 
-const MARKER = "🤖" // marks activities we already summarized, so we never double-process
+const MARKER = "⚙️" // marks activities we already summarized, so we never double-process
 
 // The runner's date of birth (ISO YYYY-MM-DD), used to derive an age-based max-HR
 // estimate for training-zone classification. Override with the RUNNER_DOB env var.
@@ -211,14 +211,14 @@ async function processActivity(
 }
 
 /**
- * Credits + robot-marker line that closes every summary. The 🤖 MARKER also serves
+ * Credits + robot-marker line that closes every summary. The ⚙️ MARKER also serves
  * as the "already processed" guard (see the check in processActivity), so this line
  * is always present — even for a degenerate recording with no weather.
  */
 function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
     const credits: string[] = []
     if (hasWeather) credits.push("Säätiedot: Ilmatieteen laitos")
-    if (usedAi) credits.push("AI-yhteenveto")
+    if (usedAi) credits.push("Automaattinen yhteenveto")
     return credits.length
         ? `${MARKER} ${credits.join(" · ")}`
         : `${MARKER} Automaattinen merkintä`

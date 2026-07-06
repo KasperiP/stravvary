@@ -10,12 +10,12 @@ Written in TypeScript (strict, NodeNext). Type-check locally with `pnpm install 
 
 1. You finish a run → Strava sends a `create` event to `/api/webhook`
 2. The function acks immediately, then in the background:
-   - refreshes your Strava access token
-   - fetches the activity (its per-km splits, laps and best efforts come free in this response)
-   - **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`) — nothing is written for other sports
-   - fetches this run's heart-rate time-in-zone, your name, and your last 28 days of activities to build a training context (weekly/monthly load, intensity distribution, pace vs. your normal)
-   - asks OpenAI for a short Finnish coaching analysis — pacing/splits, interval execution, best efforts and zone distribution — of the run in that context
-   - appends it to the description (marked with 🤖 so it never double-processes)
+    - refreshes your Strava access token
+    - fetches the activity (its per-km splits, laps and best efforts come free in this response)
+    - **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`) — nothing is written for other sports
+    - fetches this run's heart-rate time-in-zone, your name, and your last 28 days of activities to build a training context (weekly/monthly load, intensity distribution, pace vs. your normal)
+    - asks OpenAI for a short Finnish coaching analysis — pacing/splits, interval execution, best efforts and zone distribution — of the run in that context
+    - appends it to the description (marked with ⚙️ so it never double-processes)
 
 Only `create` events are processed — `update` events are ignored on purpose, otherwise editing the description would trigger an infinite loop.
 
@@ -23,10 +23,10 @@ Only `create` events are processed — `update` events are ignored on purpose, o
 
 One OpenAI call per run, on the default model **`gpt-5.4-mini`** (a small reasoning model) at `reasoning_effort=medium`. Rough per-run token usage:
 
-| | Input tokens (system prompt + run data + context) | Output tokens (visible text + hidden reasoning) |
-|---|---|---|
-| Typical run | ~2,000 | ~2,000 |
-| Range | ~1,500 (short easy) – ~3,000 (long / interval) | ~1,000 – ~4,000 (the `max_completion_tokens` cap) |
+|             | Input tokens (system prompt + run data + context) | Output tokens (visible text + hidden reasoning)   |
+| ----------- | ------------------------------------------------- | ------------------------------------------------- |
+| Typical run | ~2,000                                            | ~2,000                                            |
+| Range       | ~1,500 (short easy) – ~3,000 (long / interval)    | ~1,000 – ~4,000 (the `max_completion_tokens` cap) |
 
 At gpt-5.4-mini standard pricing — **$0.75 / 1M input, $4.50 / 1M output** (OpenAI API pricing, retrieved 2026-07-06):
 
@@ -55,19 +55,19 @@ vercel deploy --prod
 
 Then in the Vercel dashboard (Project → Settings → Environment Variables) add:
 
-| Variable | Value |
-|---|---|
-| `STRAVA_CLIENT_ID` | from step 1 |
-| `STRAVA_CLIENT_SECRET` | from step 1 |
-| `STRAVA_VERIFY_TOKEN` | any random string you invent |
-| `OPENAI_API_KEY` | from https://platform.openai.com/api-keys |
-| `OPENAI_MODEL` | optional, defaults to `gpt-5.4-mini` |
-| `OPENAI_REASONING_EFFORT` | optional; `none`/`low`/`medium`/`high`/`xhigh`, defaults to `medium` |
-| `STRAVA_ATHLETE_ID` | optional; if set, only that athlete's activities are processed |
-| `RUNNER_DOB` | optional; runner's date of birth (`YYYY-MM-DD`) for an age-based max-HR estimate; defaults to `2002-01-30` |
-| `TELEGRAM_BOT_TOKEN` | optional; Telegram bot token (from @BotFather) to also receive the summary/errors |
-| `TELEGRAM_CHAT_ID` | optional; the chat to notify — set alongside `TELEGRAM_BOT_TOKEN` |
-| `STRAVA_REFRESH_TOKEN` | you'll get this in step 3 |
+| Variable                  | Value                                                                                                      |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `STRAVA_CLIENT_ID`        | from step 1                                                                                                |
+| `STRAVA_CLIENT_SECRET`    | from step 1                                                                                                |
+| `STRAVA_VERIFY_TOKEN`     | any random string you invent                                                                               |
+| `OPENAI_API_KEY`          | from https://platform.openai.com/api-keys                                                                  |
+| `OPENAI_MODEL`            | optional, defaults to `gpt-5.4-mini`                                                                       |
+| `OPENAI_REASONING_EFFORT` | optional; `none`/`low`/`medium`/`high`/`xhigh`, defaults to `medium`                                       |
+| `STRAVA_ATHLETE_ID`       | optional; if set, only that athlete's activities are processed                                             |
+| `RUNNER_DOB`              | optional; runner's date of birth (`YYYY-MM-DD`) for an age-based max-HR estimate; defaults to `2002-01-30` |
+| `TELEGRAM_BOT_TOKEN`      | optional; Telegram bot token (from @BotFather) to also receive the summary/errors                          |
+| `TELEGRAM_CHAT_ID`        | optional; the chat to notify — set alongside `TELEGRAM_BOT_TOKEN`                                          |
+| `STRAVA_REFRESH_TOKEN`    | you'll get this in step 3                                                                                  |
 
 Redeploy after adding variables.
 
@@ -107,6 +107,7 @@ curl -G https://www.strava.com/api/v3/push_subscriptions \
 # delete
 curl -X DELETE "https://www.strava.com/api/v3/push_subscriptions/SUB_ID?client_id=YOUR_CLIENT_ID&client_secret=YOUR_CLIENT_SECRET"
 ```
+
 </details>
 
 ## Keeping it running (does it work "infinitely"?)
@@ -115,7 +116,7 @@ Mostly yes — with one caveat worth understanding.
 
 **Access tokens** expire every 6 hours. That's a non-issue: every event refreshes the access token on demand from the long-lived refresh token (and caches it in-instance so warm invocations don't re-refresh). Outbound calls have timeouts and retry transient failures / rate limits with backoff.
 
-**The refresh token** is the thing that has to survive forever. In normal operation Strava keeps handing back the *same* refresh token, so this runs indefinitely with zero maintenance. It stops working only if the refresh token is **invalidated**, which happens when:
+**The refresh token** is the thing that has to survive forever. In normal operation Strava keeps handing back the _same_ refresh token, so this runs indefinitely with zero maintenance. It stops working only if the refresh token is **invalidated**, which happens when:
 
 1. You revoke the app at [strava.com/settings/apps](https://www.strava.com/settings/apps), or
 2. You re-authorize with different scopes, or
@@ -124,8 +125,9 @@ Mostly yes — with one caveat worth understanding.
 Cases 1 and 2 require you to re-run `/api/auth` and update `STRAVA_REFRESH_TOKEN` no matter what — there's no way around a human re-authorizing. Case 3 is the only one that can silently break an env-var-only deployment, because **a serverless function can't write a new value back into its own environment variable.**
 
 The code is defensive about all three:
+
 - A rejected refresh token surfaces as a distinct `StravaAuthError` in the logs with a "re-authorize at /api/auth" message, instead of a generic failure.
-- If Strava ever *does* rotate the token, the new value is logged with a `console.warn` telling you exactly what to paste into `STRAVA_REFRESH_TOKEN`.
+- If Strava ever _does_ rotate the token, the new value is logged with a `console.warn` telling you exactly what to paste into `STRAVA_REFRESH_TOKEN`.
 
 > **Want fully hands-off self-healing against rotation (case 3)?** Store the refresh token in a persistent key-value store (e.g. Upstash Redis or Vercel Blob via the Marketplace) instead of an env var, so a rotated token is written back automatically. The token code is already isolated in `lib/strava.ts` to make that a small change. For a personal app this is usually overkill — rotation is rare and you'd get a loud warning anyway.
 
