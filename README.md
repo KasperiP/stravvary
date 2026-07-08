@@ -2,7 +2,7 @@
 
 A tiny Vercel app (2 TypeScript serverless functions, no framework) that listens for new Strava **runs** via webhook and appends an AI-generated coaching analysis to the activity description using the OpenAI API. It is running-focused: other activity types (rides, swims, …) are ignored.
 
-The summary is a short **Finnish** coaching-style analysis: it refers to the athlete by first name and reasons about the run using its **per-kilometre splits, laps, best efforts and heart-rate time-in-zone**, set against the last 7 and 28 days of training (pace vs. normal, weekly intensity load, recovery balance) — rather than describing the single activity in isolation.
+The summary is a short **Finnish** coaching-style analysis: it refers to the athlete by first name and reasons about the run using its **per-kilometre splits, laps, best efforts and heart-rate time-in-zone**, set against the current calendar week and month plus a rolling 28 days of training (pace vs. normal, weekly intensity load, recovery balance) — rather than describing the single activity in isolation.
 
 Written in TypeScript (strict, NodeNext). Type-check locally with `pnpm install && pnpm typecheck`; Vercel compiles the functions on deploy.
 
@@ -13,7 +13,7 @@ Written in TypeScript (strict, NodeNext). Type-check locally with `pnpm install 
     - refreshes your Strava access token
     - fetches the activity (its per-km splits, laps and best efforts come free in this response)
     - **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`) — nothing is written for other sports
-    - fetches this run's heart-rate time-in-zone, your name, and your last 28 days of activities to build a training context (weekly/monthly load, intensity distribution, pace vs. your normal)
+    - fetches this run's heart-rate time-in-zone, your name, and your last ~5 weeks of activities to build a training context (calendar week/month load so far, a rolling 28-day baseline, intensity distribution, pace vs. your normal)
     - asks OpenAI for a short Finnish coaching analysis — pacing/splits, interval execution, best efforts and zone distribution — of the run in that context
     - appends it to the description (marked with ⚙️ so it never double-processes)
 

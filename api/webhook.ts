@@ -19,7 +19,9 @@ import {
 import { notifyProcessingFailed, notifySummaryAdded } from "../lib/telegram.js"
 import { formatWeatherLine, getRunWeather } from "../lib/weather.js"
 
-const CONTEXT_WINDOW_DAYS = 28
+// History to fetch for the training context: a full calendar month (≤31 days)
+// plus the rolling 28-day baseline, with slack for timezone skew.
+const CONTEXT_WINDOW_DAYS = 35
 
 const MARKER = "⚙️" // marks activities we already summarized, so we never double-process
 
@@ -140,10 +142,11 @@ async function processActivity(
     if (degenerate != null) {
         body = degenerate
     } else {
-        // Pull recent-training context (name + last 28 days) and this run's HR
-        // time-in-zone so the summary can reason about patterns and intensity, not
-        // just this one workout. All best-effort: if any call fails we still
-        // generate a summary from whatever we have.
+        // Pull recent-training context (name + last ~5 weeks, covering the
+        // calendar week/month to date and a rolling 28-day baseline) and this
+        // run's HR time-in-zone so the summary can reason about patterns and
+        // intensity, not just this one workout. All best-effort: if any call
+        // fails we still generate a summary from whatever we have.
         const now = new Date()
         const after =
             Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400

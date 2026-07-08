@@ -2,6 +2,14 @@
 // summary model can reason about patterns (weekly load, intensity distribution,
 // pace vs. the athlete's own normal) instead of a single isolated workout.
 //
+// Windows: week_to_date and month_to_date are true calendar periods (Monday /
+// 1st, 00:00 in the athlete's local time) and include the current activity, so
+// they match the totals the athlete sees on Strava. rolling_28d is the trailing
+// 28 days *before* the current activity (excluded), used as the comparison
+// baseline. All bucketing runs on local wall-clock time: Strava serializes
+// start_date_local with a fake "Z", so Date.parse + UTC getters give naive
+// local-time math with no timezone/DST handling.
+//
 // Pure functions, no I/O. Everything is null-safe because the /athlete/activities
 // list returns the lighter SummaryActivity shape — HR, relative effort (suffer
 // score) and power are present only when they were actually recorded.
@@ -13,7 +21,10 @@ const DAY_MS = 86_400_000
 const HIGH_SUFFER_SCORE = 100
 
 export interface WindowStats {
+    /** Rolling windows: fixed length. Calendar windows: elapsed days so far (1-based). */
     days: number
+    /** Local date (YYYY-MM-DD) the period started; only set on calendar windows. */
+    period_start_local?: string
     activity_count: number
     /** Activity count keyed by sport_type. */
     by_sport: Record<string, number>
@@ -56,10 +67,13 @@ export interface TrainingContext {
     hr_max_reference: number | null
     /** Whether the workout being summarized is itself a hard session. */
     current_is_high_intensity: boolean
-    /** Windows exclude the current activity, so counts are "besides this one". */
-    window_7d: WindowStats
-    window_28d: WindowStats
-    comparison_same_sport_28d: SportComparison | null
+    /** Calendar week so far (Mon 00:00 local →), INCLUDING the current activity. */
+    week_to_date: WindowStats
+    /** Calendar month so far (1st 00:00 local →), INCLUDING the current activity. */
+    month_to_date: WindowStats
+    /** Trailing 28 days before this activity, EXCLUDING it — the baseline window. */
+    rolling_28d: WindowStats
+    comparison_same_sport_rolling_28d: SportComparison | null
 }
 
 /** Build the training context for `current` given the athlete's `recent` list. */
@@ -69,23 +83,34 @@ export function buildTrainingContext(
     now: Date,
     dob: Date | null = null,
 ): TrainingContext {
-    const nowMs = now.getTime()
+    // Anchor all windows to the current activity's local wall time so every
+    // comparison stays in the same (naive local) time frame. Server `now` is an
+    // epoch instant and only a fallback when the activity has no timestamp.
+    const anchorWallMs = activityWallMs(current) ?? now.getTime()
     const past = recent.filter((a) => a.id !== current.id)
 
-    const within = (a: StravaActivity, days: number): boolean => {
-        const t = activityTimeMs(a)
-        if (t == null) return false
-        return t >= nowMs - days * DAY_MS && t <= nowMs
+    const inRange = (a: StravaActivity, startMs: number): boolean => {
+        const t = activityWallMs(a)
+        return t != null && t >= startMs && t <= anchorWallMs
     }
 
-    const window28 = past.filter((a) => within(a, 28))
-    const window7 = past.filter((a) => within(a, 7))
+    const weekStartMs = startOfWeekWallMs(anchorWallMs)
+    const monthStartMs = startOfMonthWallMs(anchorWallMs)
+    const rolling28 = past.filter((a) => inRange(a, anchorWallMs - 28 * DAY_MS))
+    const weekActivities = [
+        ...past.filter((a) => inRange(a, weekStartMs)),
+        current,
+    ]
+    const monthActivities = [
+        ...past.filter((a) => inRange(a, monthStartMs)),
+        current,
+    ]
 
     // Reference HR max for zone/intensity reasoning: the higher of the measured
     // recent peak and an age-based estimate (Tanaka). The age-based value anchors
     // zone classification even when no recent session recorded a near-max HR; the
     // measured peak wins when the athlete has actually gone higher than the formula.
-    const hrMaxObserved = estimateHrMax([current, ...window28])
+    const hrMaxObserved = estimateHrMax([current, ...rolling28])
     const age = dob != null ? ageOn(dob, now) : null
     const hrMaxAge = age != null ? Math.round(208 - 0.7 * age) : null
     const hrMaxRef = higherOf(hrMaxObserved, hrMaxAge)
@@ -96,9 +121,20 @@ export function buildTrainingContext(
         hr_max_age_estimate: hrMaxAge,
         hr_max_reference: hrMaxRef,
         current_is_high_intensity: isHighIntensity(current, hrMaxRef),
-        window_7d: computeWindow(window7, 7, hrMaxRef),
-        window_28d: computeWindow(window28, 28, hrMaxRef),
-        comparison_same_sport_28d: buildComparison(current, window28),
+        week_to_date: computeWindow(
+            weekActivities,
+            elapsedDays(weekStartMs, anchorWallMs),
+            hrMaxRef,
+            localDateString(weekStartMs),
+        ),
+        month_to_date: computeWindow(
+            monthActivities,
+            elapsedDays(monthStartMs, anchorWallMs),
+            hrMaxRef,
+            localDateString(monthStartMs),
+        ),
+        rolling_28d: computeWindow(rolling28, 28, hrMaxRef),
+        comparison_same_sport_rolling_28d: buildComparison(current, rolling28),
     }
 }
 
@@ -108,6 +144,7 @@ function computeWindow(
     activities: StravaActivity[],
     days: number,
     hrMax: number | null,
+    periodStartLocal?: string,
 ): WindowStats {
     let distance = 0
     let moving = 0
@@ -132,6 +169,9 @@ function computeWindow(
 
     return {
         days,
+        ...(periodStartLocal != null && {
+            period_start_local: periodStartLocal,
+        }),
         activity_count: activities.length,
         by_sport,
         distance_km: round(distance / 1000, 1),
@@ -237,11 +277,44 @@ function higherOf(a: number | null, b: number | null): number | null {
     return Math.max(a, b)
 }
 
-function activityTimeMs(a: StravaActivity): number | null {
-    const iso = a.start_date ?? a.start_date_local
+/**
+ * Wall-clock ms for calendar bucketing. Prefers start_date_local — Strava
+ * serializes it as local wall time with a fake "Z", so parsing yields a naive
+ * local-time frame; all boundary math here stays in that frame via UTC getters.
+ */
+function activityWallMs(a: StravaActivity): number | null {
+    const iso = a.start_date_local ?? a.start_date
     if (!iso) return null
     const t = Date.parse(iso)
     return Number.isNaN(t) ? null : t
+}
+
+/** Midnight (00:00) of the wall-frame day containing wallMs. */
+function startOfDayWallMs(wallMs: number): number {
+    const d = new Date(wallMs)
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+}
+
+/** Monday 00:00 of the wall-frame week containing wallMs. */
+function startOfWeekWallMs(wallMs: number): number {
+    const daysSinceMonday = (new Date(wallMs).getUTCDay() + 6) % 7 // Sun=0 → 6
+    return startOfDayWallMs(wallMs) - daysSinceMonday * DAY_MS
+}
+
+/** The 1st, 00:00, of the wall-frame month containing wallMs. */
+function startOfMonthWallMs(wallMs: number): number {
+    const d = new Date(wallMs)
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)
+}
+
+/** Whole elapsed days in a period so far, 1-based (Wednesday of a Mon-start week → 3). */
+function elapsedDays(startMs: number, anchorMs: number): number {
+    return Math.floor((anchorMs - startMs) / DAY_MS) + 1
+}
+
+/** Wall-frame ms → "YYYY-MM-DD" (the frame is naive-local, so this is the local date). */
+function localDateString(wallMs: number): string {
+    return new Date(wallMs).toISOString().slice(0, 10)
 }
 
 function avg(values: Array<number | undefined>): number | null {

@@ -67,6 +67,7 @@ Näin kirjoitat:
 - Jos mukana on vetoja/intervalleja (useita lyhyempiä kierroksia), tulkitse niiden toteutus: pysyikö vauhti ja syke tasaisena veto vedolta ja kevenikö loppua kohti. Yhtä koko lenkin mittaista kierrosta ei tarvitse käsitellä.
 - Nosta esiin hyvä osamatka-aika tai ennätys (best_efforts, pr_rank 1/2/3), jos sellainen syntyi.
 - Suhteuta lenkki viimeaikaiseen harjoitteluun sanallisesti: oliko tämä normaali, kovempi vai kevyempi kuin tavallisesti. Valitse yksi osuvin vertailu — älä lataa peräkkäin useaa prosenttilukua (vauhti, matka, aika) samaan tekstiin. Jos viikolla on paljon kovaa, huomauta rakentavasti palautumisesta; jos kuormitus nousee hallitusti, kannusta.
+- training_context-kentät: week_to_date = kuluva kalenteriviikko maanantaista alkaen ja month_to_date = kuluva kalenterikuukausi — molemmat sisältävät tämän harjoituksen, joten luvut ovat todelliset "tämän viikon" ja "tämän kuun" kokonaismäärät. rolling_28d = liukuva 28 vuorokauden jakso ennen tätä harjoitusta (ei sisällä sitä) — käytä sitä kuormitustason ja vertailun pohjana, äläkä kutsu sitä kuukaudeksi. Kun puhut viikosta tai kuukaudesta, käytä week_to_date/month_to_date-lukuja.
 - Mainitse sää (weather) vain, jos se selvästi vaikutti vauhtiin tai sykkeeseen — kova tuuli, kuumuus, pakkanen tai sade/liukkaus. Älä koskaan totea, että sää oli tavanomainen tai ettei se vaikuttanut; jätä se silloin kokonaan mainitsematta. Sama koskee muutakin dataa: älä kirjoita, että jokin (askeltiheys, syke, sykejakauma) oli normaali — jätä se silloin pois.
 
 Vältä näitä:

@@ -283,7 +283,7 @@ interface ListActivitiesOptions {
  *
  * Returns the lighter `SummaryActivity` shape — HR / suffer_score / watts are
  * present only when they were recorded, so callers must null-check. We fetch a
- * single page (a 28-day window sits well under 200 activities for a normal
+ * single page (a ~5-week window sits well under 200 activities for a normal
  * athlete) and warn if the page comes back full, since that hints at truncation.
  */
 export async function listAthleteActivities(
