@@ -1,3 +1,5 @@
+<img src="./.github/stravvary.png" alt="Strava AI Summary GitHub-repository banner">
+
 # Strava AI Summary
 
 A tiny Vercel app (2 TypeScript serverless functions, no framework) that listens for new Strava **runs** via webhook and appends an AI-generated coaching analysis to the activity description using the OpenAI API. It is running-focused: other activity types (rides, swims, …) are ignored.
