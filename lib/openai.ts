@@ -3,51 +3,51 @@
 // Produces a short, analytical Finnish coaching note for the activity, informed
 // by the athlete's recent training context (see lib/context.ts).
 
-import type { TrainingContext } from "./context.js"
-import { fetchWithRetry } from "./http.js"
-import { analyzePacing } from "./metrics.js"
-import { paceMinPerKm, round } from "./num.js"
+import type { TrainingContext } from './context.js';
+import { fetchWithRetry } from './http.js';
+import { analyzePacing } from './metrics.js';
+import { paceMinPerKm, round } from './num.js';
 import type {
-    AthleteHrZone,
-    HrZoneBucket,
-    StravaActivity,
-    StravaBestEffort,
-    StravaLap,
-    StravaSegmentEffort,
-    StravaSplit,
-} from "./strava.js"
-import type { StreamMetrics } from "./streams.js"
-import type { WeatherSummary } from "./weather.js"
+  AthleteHrZone,
+  HrZoneBucket,
+  StravaActivity,
+  StravaBestEffort,
+  StravaLap,
+  StravaSegmentEffort,
+  StravaSplit,
+} from './strava.js';
+import type { StreamMetrics } from './streams.js';
+import type { WeatherSummary } from './weather.js';
 
 // A reasoning-class model by default: it "thinks" before writing (sharper,
 // better-grounded analysis). Override with OPENAI_MODEL (e.g. gpt-5.4-mini for
 // a cheaper option, or gpt-4o for a classic chat model).
-const DEFAULT_MODEL = "gpt-5.6-terra"
+const DEFAULT_MODEL = 'gpt-5.6-terra';
 
 /** The model generateSummary will use (env override or the default). */
 function resolveModel(): string {
-    return process.env.OPENAI_MODEL || DEFAULT_MODEL
+  return process.env.OPENAI_MODEL || DEFAULT_MODEL;
 }
 
 /** Reasoning depth for reasoning-class models: none|low|medium|high|xhigh. */
-const DEFAULT_REASONING_EFFORT = "high"
+const DEFAULT_REASONING_EFFORT = 'high';
 
 /**
  * Upper bound on generated tokens for reasoning models. Hidden reasoning tokens
  * count against this, so keep it generous — a tight cap can be spent entirely on
  * reasoning and return empty visible text.
  */
-const MAX_COMPLETION_TOKENS = 4000
+const MAX_COMPLETION_TOKENS = 4000;
 
 /** Sports where pace (min/km) is the natural metric rather than km/h. */
-const FOOT_SPORTS = new Set(["Run", "TrailRun", "VirtualRun", "Walk", "Hike"])
+const FOOT_SPORTS = new Set(['Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike']);
 
 // Below both of these an activity has essentially no distance AND no duration —
 // a broken/aborted/test recording, not something worth analyzing. Both must be
 // tiny to trip the guard, so a legit 0 km / long-duration session (e.g. an
 // indoor trainer ride) still takes the normal path.
-const MIN_ANALYZABLE_DISTANCE_M = 300
-const MIN_ANALYZABLE_MOVING_SECONDS = 120
+const MIN_ANALYZABLE_DISTANCE_M = 300;
+const MIN_ANALYZABLE_MOVING_SECONDS = 120;
 
 const SYSTEM_PROMPT = `Olet kokenut kestävyysvalmentaja, joka kirjoittaa lyhyen, luontevan harjoitusanalyysin suomeksi Strava-kuvaukseen vaativalle juoksijalle. Kirjoita kuin valmentaja, joka tuntee urheilijan ja kommentoi juuri tätä lenkkiä — ei kuin raportti, joka käy läpi kaikki mittarit.
 
@@ -79,57 +79,57 @@ Vältä näitä:
 
 Käytä vain annettuja lukuja äläkä keksi mitään. Jos jokin tieto puuttuu, jätä se mainitsematta. Jos dataa on hyvin vähän tai se vaikuttaa epäuskottavalta (matka tai kesto lähes nolla), totea rehellisesti, ettei harjoituksesta ole juuri analysoitavaa.
 
-Pituus: 3–6 sujuvaa lausetta yhtenäisenä tekstinä, vähän lukuja. Palauta pelkkä analyysiteksti, ei mitään muuta.`
+Pituus: 3–6 sujuvaa lausetta yhtenäisenä tekstinä, vähän lukuja. Palauta pelkkä analyysiteksti, ei mitään muuta.`;
 
 const USER_INSTRUCTION =
-    "Analysoi seuraava harjoitus urheilijan viimeaikaisen harjoittelun valossa ja " +
-    "kirjoita Strava-kuvaukseen sopiva suomenkielinen analyysi. Tiedot (JSON):"
+  'Analysoi seuraava harjoitus urheilijan viimeaikaisen harjoittelun valossa ja ' +
+  'kirjoita Strava-kuvaukseen sopiva suomenkielinen analyysi. Tiedot (JSON):';
 
 interface ChatCompletion {
-    choices?: Array<{ message?: { content?: string } }>
+  choices?: Array<{ message?: { content?: string } }>;
 }
 
 /** Compact, non-null stat block for the activity being summarized. */
 function activityStats(activity: StravaActivity): Record<string, unknown> {
-    const sport = activity.sport_type ?? activity.type
-    const stats: Record<string, unknown> = {
-        name: activity.name,
-        type: sport,
-        distance_km: activity.distance
-            ? (activity.distance / 1000).toFixed(2)
-            : null,
-        moving_time_min: activity.moving_time
-            ? Math.round(activity.moving_time / 60)
-            : null,
-        elevation_gain_m: activity.total_elevation_gain ?? null,
-        average_speed_kmh: activity.average_speed
-            ? (activity.average_speed * 3.6).toFixed(1)
-            : null,
-        pace_min_per_km: isFootSport(sport)
-            ? paceMinPerKm(activity.average_speed)
-            : null,
-        average_heartrate: activity.average_heartrate ?? null,
-        max_heartrate: activity.max_heartrate ?? null,
-        // Strava reports run cadence per leg; double it for full steps/min.
-        cadence_spm:
-            activity.average_cadence != null
-                ? Math.round(activity.average_cadence * 2)
-                : null,
-        average_watts: activity.average_watts ?? null,
-        calories: activity.calories ?? null,
-        suffer_score: activity.suffer_score ?? null,
-        start_date_local: activity.start_date_local ?? null,
-        // Intra-activity detail — the real substance of a running analysis.
-        splits: buildSplits(activity.splits_metric),
-        laps: buildLaps(activity.laps),
-        best_efforts: buildBestEfforts(activity.best_efforts),
-        segment_highlights: buildSegmentHighlights(
-            activity.segment_efforts,
-            activity.start_date,
-        ),
-    }
-    // Drop nulls (incl. empty split/lap/effort blocks) so the prompt stays tight.
-    return dropNulls(stats)
+  const sport = activity.sport_type ?? activity.type;
+  const stats: Record<string, unknown> = {
+    name: activity.name,
+    type: sport,
+    distance_km: activity.distance
+      ? (activity.distance / 1000).toFixed(2)
+      : null,
+    moving_time_min: activity.moving_time
+      ? Math.round(activity.moving_time / 60)
+      : null,
+    elevation_gain_m: activity.total_elevation_gain ?? null,
+    average_speed_kmh: activity.average_speed
+      ? (activity.average_speed * 3.6).toFixed(1)
+      : null,
+    pace_min_per_km: isFootSport(sport)
+      ? paceMinPerKm(activity.average_speed)
+      : null,
+    average_heartrate: activity.average_heartrate ?? null,
+    max_heartrate: activity.max_heartrate ?? null,
+    // Strava reports run cadence per leg; double it for full steps/min.
+    cadence_spm:
+      activity.average_cadence != null
+        ? Math.round(activity.average_cadence * 2)
+        : null,
+    average_watts: activity.average_watts ?? null,
+    calories: activity.calories ?? null,
+    suffer_score: activity.suffer_score ?? null,
+    start_date_local: activity.start_date_local ?? null,
+    // Intra-activity detail — the real substance of a running analysis.
+    splits: buildSplits(activity.splits_metric),
+    laps: buildLaps(activity.laps),
+    best_efforts: buildBestEfforts(activity.best_efforts),
+    segment_highlights: buildSegmentHighlights(
+      activity.segment_efforts,
+      activity.start_date,
+    ),
+  };
+  // Drop nulls (incl. empty split/lap/effort blocks) so the prompt stays tight.
+  return dropNulls(stats);
 }
 
 /**
@@ -139,33 +139,33 @@ function activityStats(activity: StravaActivity): Record<string, unknown> {
  * avoid fabricating an analysis of data that isn't real.
  */
 export function degenerateActivityNote(
-    activity: StravaActivity,
+  activity: StravaActivity,
 ): string | null {
-    const dist = activity.distance ?? 0
-    const time = activity.moving_time ?? 0
-    if (
-        dist >= MIN_ANALYZABLE_DISTANCE_M ||
-        time >= MIN_ANALYZABLE_MOVING_SECONDS
-    )
-        return null
-    const km = (dist / 1000).toFixed(1).replace(".", ",")
-    const min = Math.round(time / 60)
-    return (
-        `Tämä tallenne näyttää keskeneräiseltä tai virheelliseltä ` +
-        `(${km} km, ${min} min) — ei analysoitavaa harjoitusdataa.`
-    )
+  const dist = activity.distance ?? 0;
+  const time = activity.moving_time ?? 0;
+  if (
+    dist >= MIN_ANALYZABLE_DISTANCE_M ||
+    time >= MIN_ANALYZABLE_MOVING_SECONDS
+  )
+    return null;
+  const km = (dist / 1000).toFixed(1).replace('.', ',');
+  const min = Math.round(time / 60);
+  return (
+    `Tämä tallenne näyttää keskeneräiseltä tai virheelliseltä ` +
+    `(${km} km, ${min} min) — ei analysoitavaa harjoitusdataa.`
+  );
 }
 
 /** Optional context for the summary — every field best-effort upstream. */
 export interface SummaryExtras {
-    athleteFirstName?: string
-    /** This activity's HR time-in-zone buckets (GET /activities/{id}/zones). */
-    timeInZones?: HrZoneBucket[] | null
-    /** The athlete's configured HR zone boundaries (GET /athlete/zones). */
-    athleteHrZones?: AthleteHrZone[] | null
-    weather?: WeatherSummary | null
-    /** Stream-derived conclusions (decoupling, GAP, surges) — see lib/streams.ts. */
-    streamMetrics?: StreamMetrics | null
+  athleteFirstName?: string;
+  /** This activity's HR time-in-zone buckets (GET /activities/{id}/zones). */
+  timeInZones?: HrZoneBucket[] | null;
+  /** The athlete's configured HR zone boundaries (GET /athlete/zones). */
+  athleteHrZones?: AthleteHrZone[] | null;
+  weather?: WeatherSummary | null;
+  /** Stream-derived conclusions (decoupling, GAP, surges) — see lib/streams.ts. */
+  streamMetrics?: StreamMetrics | null;
 }
 
 /**
@@ -176,165 +176,159 @@ export interface SummaryExtras {
  * making an API call.
  */
 export function buildAnalysisPayload(
-    activity: StravaActivity,
-    context: TrainingContext,
-    extras: SummaryExtras = {},
+  activity: StravaActivity,
+  context: TrainingContext,
+  extras: SummaryExtras = {},
 ): Record<string, unknown> {
-    const currentActivity = activityStats(activity)
-    // Real time-in-HR-zone, when the /zones call succeeded (best-effort upstream).
-    const zoneMinutes = buildZones(extras.timeInZones)
-    if (zoneMinutes) currentActivity.heartrate_zones = zoneMinutes
-    // Precomputed pacing/effort conclusions so the model narrates instead of
-    // doing arithmetic on raw splits.
-    const pacing = buildPacing(activity.splits_metric, extras.streamMetrics)
-    if (pacing) currentActivity.pacing = pacing
+  const currentActivity = activityStats(activity);
+  // Real time-in-HR-zone, when the /zones call succeeded (best-effort upstream).
+  const zoneMinutes = buildZones(extras.timeInZones);
+  if (zoneMinutes) currentActivity.heartrate_zones = zoneMinutes;
+  // Precomputed pacing/effort conclusions so the model narrates instead of
+  // doing arithmetic on raw splits.
+  const pacing = buildPacing(activity.splits_metric, extras.streamMetrics);
+  if (pacing) currentActivity.pacing = pacing;
 
-    const payload: Record<string, unknown> = {
-        athlete_first_name: extras.athleteFirstName ?? null,
-        current_activity: currentActivity,
-        training_context: context,
-    }
-    // The athlete's own configured zone boundaries — more accurate for PK/VK/MK
-    // classification than the hr_max_reference percentage fallback.
-    const athleteZones = buildAthleteZones(extras.athleteHrZones)
-    if (athleteZones) payload.athlete_hr_zones = athleteZones
-    // Conditions during the run (Finland only, best-effort upstream) so the coach
-    // can attribute pace/HR to wind, heat, cold or rain when relevant.
-    if (extras.weather) payload.weather = weatherPayload(extras.weather)
-    return payload
+  const payload: Record<string, unknown> = {
+    athlete_first_name: extras.athleteFirstName ?? null,
+    current_activity: currentActivity,
+    training_context: context,
+  };
+  // The athlete's own configured zone boundaries — more accurate for PK/VK/MK
+  // classification than the hr_max_reference percentage fallback.
+  const athleteZones = buildAthleteZones(extras.athleteHrZones);
+  if (athleteZones) payload.athlete_hr_zones = athleteZones;
+  // Conditions during the run (Finland only, best-effort upstream) so the coach
+  // can attribute pace/HR to wind, heat, cold or rain when relevant.
+  if (extras.weather) payload.weather = weatherPayload(extras.weather);
+  return payload;
 }
 
 /** Compact weather block for the prompt: the notable hour + run-window range. */
 function weatherPayload(w: WeatherSummary): Record<string, unknown> {
-    return {
-        conditions: w.conditionFi,
-        temperature_c: w.temperatureC,
-        wind_ms: w.windMs,
-        wind_gust_ms: w.windGustMs ?? null,
-        humidity_pct: w.humidityPct,
-        precipitation_mm: w.precipMm,
-        run_window: {
-            min_temp_c: w.window.minTempC,
-            max_temp_c: w.window.maxTempC,
-            max_wind_ms: w.window.maxWindMs,
-            max_gust_ms: w.window.maxGustMs,
-            total_precip_mm: w.window.totalPrecipMm,
-            dominant_conditions: w.window.dominantConditionFi,
-        },
-    }
+  return {
+    conditions: w.conditionFi,
+    temperature_c: w.temperatureC,
+    wind_ms: w.windMs,
+    wind_gust_ms: w.windGustMs ?? null,
+    humidity_pct: w.humidityPct,
+    precipitation_mm: w.precipMm,
+    run_window: {
+      min_temp_c: w.window.minTempC,
+      max_temp_c: w.window.maxTempC,
+      max_wind_ms: w.window.maxWindMs,
+      max_gust_ms: w.window.maxGustMs,
+      total_precip_mm: w.window.totalPrecipMm,
+      dominant_conditions: w.window.dominantConditionFi,
+    },
+  };
 }
 
 export async function generateSummary(
-    activity: StravaActivity,
-    context: TrainingContext,
-    extras: SummaryExtras = {},
+  activity: StravaActivity,
+  context: TrainingContext,
+  extras: SummaryExtras = {},
 ): Promise<string> {
-    const apiKey = process.env.OPENAI_API_KEY
-    if (!apiKey)
-        throw new Error("Missing required environment variable: OPENAI_API_KEY")
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey)
+    throw new Error('Missing required environment variable: OPENAI_API_KEY');
 
-    const payload = buildAnalysisPayload(activity, context, extras)
+  const payload = buildAnalysisPayload(activity, context, extras);
 
-    const model = resolveModel()
-    const reasoning = isReasoningModel(model)
+  const model = resolveModel();
+  const reasoning = isReasoningModel(model);
 
-    const messages = [
-        { role: "system", content: SYSTEM_PROMPT },
-        {
-            role: "user",
-            content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
-        },
-    ]
+  const messages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
+    },
+  ];
 
-    // Reasoning models (gpt-5+, o-series) and classic chat models take different
-    // request shapes: reasoning models use `max_completion_tokens` + a
-    // `reasoning_effort` and reject a custom `temperature`; gpt-4o-class models
-    // use `max_tokens` + `temperature`.
-    const requestBody: Record<string, unknown> = reasoning
-        ? {
-              model,
-              messages,
-              max_completion_tokens: MAX_COMPLETION_TOKENS,
-              reasoning_effort:
-                  process.env.OPENAI_REASONING_EFFORT ||
-                  DEFAULT_REASONING_EFFORT,
-          }
-        : {
-              model,
-              messages,
-              max_tokens: 500,
-              temperature: 0.7,
-          }
+  // Reasoning models (gpt-5+, o-series) and classic chat models take different
+  // request shapes: reasoning models use `max_completion_tokens` + a
+  // `reasoning_effort` and reject a custom `temperature`; gpt-4o-class models
+  // use `max_tokens` + `temperature`.
+  const requestBody: Record<string, unknown> = reasoning
+    ? {
+        model,
+        messages,
+        max_completion_tokens: MAX_COMPLETION_TOKENS,
+        reasoning_effort:
+          process.env.OPENAI_REASONING_EFFORT || DEFAULT_REASONING_EFFORT,
+      }
+    : {
+        model,
+        messages,
+        max_tokens: 500,
+        temperature: 0.7,
+      };
 
-    const resp = await fetchWithRetry(
-        "https://api.openai.com/v1/chat/completions",
-        {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify(requestBody),
-        },
-        // Reasoning models think before answering, so allow more time; retry overloads.
-        { timeoutMs: reasoning ? 60_000 : 30_000, retries: 2 },
-    )
+  const resp = await fetchWithRetry(
+    'https://api.openai.com/v1/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(requestBody),
+    },
+    // Reasoning models think before answering, so allow more time; retry overloads.
+    { timeoutMs: reasoning ? 60_000 : 30_000, retries: 2 },
+  );
 
-    if (!resp.ok) {
-        throw new Error(
-            `OpenAI API failed: ${resp.status} ${await resp.text()}`,
-        )
-    }
+  if (!resp.ok) {
+    throw new Error(`OpenAI API failed: ${resp.status} ${await resp.text()}`);
+  }
 
-    const data = (await resp.json()) as ChatCompletion
-    const text = data.choices?.[0]?.message?.content?.trim() ?? ""
+  const data = (await resp.json()) as ChatCompletion;
+  const text = data.choices?.[0]?.message?.content?.trim() ?? '';
 
-    if (!text) throw new Error("OpenAI returned an empty summary")
-    return text
+  if (!text) throw new Error('OpenAI returned an empty summary');
+  return text;
 }
 
 // --- helpers ---------------------------------------------------------------
 
 /** OpenAI reasoning models (o-series, gpt-5+) need the reasoning request shape. */
 function isReasoningModel(model: string): boolean {
-    return /^(o\d|gpt-5)/i.test(model)
+  return /^(o\d|gpt-5)/i.test(model);
 }
 
 function isFootSport(sport?: string): boolean {
-    return sport != null && FOOT_SPORTS.has(sport)
+  return sport != null && FOOT_SPORTS.has(sport);
 }
 
 /** Format a duration in seconds as "M:SS" (or "H:MM:SS" past an hour). */
 function secToClock(sec?: number): string | null {
-    if (sec == null || sec <= 0) return null
-    const s = Math.round(sec)
-    const h = Math.floor(s / 3600)
-    const m = Math.floor((s % 3600) / 60)
-    const ss = String(s % 60).padStart(2, "0")
-    if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${ss}`
-    return `${m}:${ss}`
+  if (sec == null || sec <= 0) return null;
+  const s = Math.round(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${ss}`;
+  return `${m}:${ss}`;
 }
 
 /** Per-km splits → compact `{ km, pace, hr, elev }`, or null when absent. */
 function buildSplits(
-    splits?: StravaSplit[],
+  splits?: StravaSplit[],
 ): Array<Record<string, unknown>> | null {
-    if (!splits || splits.length === 0) return null
-    const out = splits.map((s) =>
-        dropNulls({
-            km: s.split,
-            pace: paceMinPerKm(s.average_speed),
-            hr:
-                s.average_heartrate != null
-                    ? Math.round(s.average_heartrate)
-                    : null,
-            elev:
-                s.elevation_difference != null
-                    ? Math.round(s.elevation_difference)
-                    : null,
-        }),
-    )
-    return out.length > 0 ? out : null
+  if (!splits || splits.length === 0) return null;
+  const out = splits.map((s) =>
+    dropNulls({
+      km: s.split,
+      pace: paceMinPerKm(s.average_speed),
+      hr: s.average_heartrate != null ? Math.round(s.average_heartrate) : null,
+      elev:
+        s.elevation_difference != null
+          ? Math.round(s.elevation_difference)
+          : null,
+    }),
+  );
+  return out.length > 0 ? out : null;
 }
 
 /**
@@ -342,40 +336,35 @@ function buildSplits(
  * when there's more than one lap; a lone lap just mirrors the whole activity.
  */
 function buildLaps(laps?: StravaLap[]): Array<Record<string, unknown>> | null {
-    if (!laps || laps.length <= 1) return null
-    const out = laps.map((l, i) =>
-        dropNulls({
-            lap: l.lap_index ?? i + 1,
-            dist_km: l.distance != null ? (l.distance / 1000).toFixed(2) : null,
-            pace: paceMinPerKm(l.average_speed),
-            hr:
-                l.average_heartrate != null
-                    ? Math.round(l.average_heartrate)
-                    : null,
-            cadence:
-                l.average_cadence != null
-                    ? Math.round(l.average_cadence * 2)
-                    : null,
-        }),
-    )
-    return out.length > 0 ? out : null
+  if (!laps || laps.length <= 1) return null;
+  const out = laps.map((l, i) =>
+    dropNulls({
+      lap: l.lap_index ?? i + 1,
+      dist_km: l.distance != null ? (l.distance / 1000).toFixed(2) : null,
+      pace: paceMinPerKm(l.average_speed),
+      hr: l.average_heartrate != null ? Math.round(l.average_heartrate) : null,
+      cadence:
+        l.average_cadence != null ? Math.round(l.average_cadence * 2) : null,
+    }),
+  );
+  return out.length > 0 ? out : null;
 }
 
 /** Best efforts → compact `{ name, time, pr_rank }`, or null when absent. */
 function buildBestEfforts(
-    efforts?: StravaBestEffort[],
+  efforts?: StravaBestEffort[],
 ): Array<Record<string, unknown>> | null {
-    if (!efforts || efforts.length === 0) return null
-    const out = efforts
-        .map((e) =>
-            dropNulls({
-                name: e.name ?? null,
-                time: secToClock(e.elapsed_time),
-                pr_rank: e.pr_rank ?? null,
-            }),
-        )
-        .filter((e) => e.time != null)
-    return out.length > 0 ? out : null
+  if (!efforts || efforts.length === 0) return null;
+  const out = efforts
+    .map((e) =>
+      dropNulls({
+        name: e.name ?? null,
+        time: secToClock(e.elapsed_time),
+        pr_rank: e.pr_rank ?? null,
+      }),
+    )
+    .filter((e) => e.time != null);
+  return out.length > 0 ? out : null;
 }
 
 /**
@@ -386,45 +375,39 @@ function buildBestEfforts(
  * that: the coach should never hear about it, so it never enters the payload.
  */
 function buildSegmentHighlights(
-    efforts?: StravaSegmentEffort[],
-    activityStart?: string,
+  efforts?: StravaSegmentEffort[],
+  activityStart?: string,
 ): Array<Record<string, unknown>> | null {
-    if (!efforts || efforts.length === 0) return null
-    const startMs = activityStart ? Date.parse(activityStart) : NaN
-    const out = efforts
-        .filter((e) => e.pr_rank != null || e.kom_rank != null)
-        .map((e) =>
-            dropNulls({
-                name: e.name ?? null,
-                dist_km:
-                    e.distance != null ? (e.distance / 1000).toFixed(2) : null,
-                time: secToClock(e.elapsed_time),
-                pr_rank: e.pr_rank ?? null,
-                kom_rank: e.kom_rank ?? null,
-                at_min: minutesIntoRun(startMs, e.start_date),
-                avg_hr:
-                    e.average_heartrate != null
-                        ? Math.round(e.average_heartrate)
-                        : null,
-                max_hr:
-                    e.max_heartrate != null
-                        ? Math.round(e.max_heartrate)
-                        : null,
-            }),
-        )
-        .filter((e) => e.time != null)
-    return out.length > 0 ? out : null
+  if (!efforts || efforts.length === 0) return null;
+  const startMs = activityStart ? Date.parse(activityStart) : NaN;
+  const out = efforts
+    .filter((e) => e.pr_rank != null || e.kom_rank != null)
+    .map((e) =>
+      dropNulls({
+        name: e.name ?? null,
+        dist_km: e.distance != null ? (e.distance / 1000).toFixed(2) : null,
+        time: secToClock(e.elapsed_time),
+        pr_rank: e.pr_rank ?? null,
+        kom_rank: e.kom_rank ?? null,
+        at_min: minutesIntoRun(startMs, e.start_date),
+        avg_hr:
+          e.average_heartrate != null ? Math.round(e.average_heartrate) : null,
+        max_hr: e.max_heartrate != null ? Math.round(e.max_heartrate) : null,
+      }),
+    )
+    .filter((e) => e.time != null);
+  return out.length > 0 ? out : null;
 }
 
 /** Whole minutes from activity start to effort start, or null when unknown. */
 function minutesIntoRun(
-    activityStartMs: number,
-    effortStart?: string,
+  activityStartMs: number,
+  effortStart?: string,
 ): number | null {
-    if (!Number.isFinite(activityStartMs) || !effortStart) return null
-    const effortMs = Date.parse(effortStart)
-    if (!Number.isFinite(effortMs) || effortMs < activityStartMs) return null
-    return Math.round((effortMs - activityStartMs) / 60_000)
+  if (!Number.isFinite(activityStartMs) || !effortStart) return null;
+  const effortMs = Date.parse(effortStart);
+  if (!Number.isFinite(effortMs) || effortMs < activityStartMs) return null;
+  return Math.round((effortMs - activityStartMs) / 60_000);
 }
 
 /**
@@ -434,27 +417,26 @@ function minutesIntoRun(
  * it supersedes the splits HR-drift proxy — the model never sees both.
  */
 function buildPacing(
-    splits?: StravaSplit[],
-    sm?: StreamMetrics | null,
+  splits?: StravaSplit[],
+  sm?: StreamMetrics | null,
 ): Record<string, unknown> | null {
-    const p = analyzePacing(splits)
-    const merged = dropNulls({
-        split_type: p?.split_type ?? null,
-        second_half_vs_first_pct: p?.second_half_vs_first_pct ?? null,
-        last_quarter_vs_rest_pct: p?.last_quarter_vs_rest_pct ?? null,
-        // Only ever surfaced as true — "no fade" is not worth a byte.
-        fade: p?.fade ? true : null,
-        decoupling_pct: sm?.decoupling_pct ?? null,
-        hr_drift_pct:
-            sm?.decoupling_pct == null ? (p?.hr_drift_pct ?? null) : null,
-        gap_min_per_km: sm?.gap_min_per_km ?? null,
-        gap_vs_pace_pct: sm?.gap_vs_pace_pct ?? null,
-        fastest_1min_pace: sm?.fastest_1min_pace ?? null,
-        fastest_1min_at_min: sm?.fastest_1min_at_min ?? null,
-        surge_count: sm?.surge_count ?? null,
-        terminal_fade_pct: sm?.terminal_fade_pct ?? null,
-    })
-    return Object.keys(merged).length > 0 ? merged : null
+  const p = analyzePacing(splits);
+  const merged = dropNulls({
+    split_type: p?.split_type ?? null,
+    second_half_vs_first_pct: p?.second_half_vs_first_pct ?? null,
+    last_quarter_vs_rest_pct: p?.last_quarter_vs_rest_pct ?? null,
+    // Only ever surfaced as true — "no fade" is not worth a byte.
+    fade: p?.fade ? true : null,
+    decoupling_pct: sm?.decoupling_pct ?? null,
+    hr_drift_pct: sm?.decoupling_pct == null ? (p?.hr_drift_pct ?? null) : null,
+    gap_min_per_km: sm?.gap_min_per_km ?? null,
+    gap_vs_pace_pct: sm?.gap_vs_pace_pct ?? null,
+    fastest_1min_pace: sm?.fastest_1min_pace ?? null,
+    fastest_1min_at_min: sm?.fastest_1min_at_min ?? null,
+    surge_count: sm?.surge_count ?? null,
+    terminal_fade_pct: sm?.terminal_fade_pct ?? null,
+  });
+  return Object.keys(merged).length > 0 ? merged : null;
 }
 
 /**
@@ -462,30 +444,30 @@ function buildPacing(
  * is open-ended (Strava marks it -1), so its max_bpm is omitted.
  */
 function buildAthleteZones(
-    zones?: AthleteHrZone[] | null,
+  zones?: AthleteHrZone[] | null,
 ): Array<Record<string, unknown>> | null {
-    if (!zones || zones.length === 0) return null
-    return zones.map((z, i) =>
-        dropNulls({
-            zone: i + 1,
-            min_bpm: z.min,
-            max_bpm: z.max > 0 ? z.max : null,
-        }),
-    )
+  if (!zones || zones.length === 0) return null;
+  return zones.map((z, i) =>
+    dropNulls({
+      zone: i + 1,
+      min_bpm: z.min,
+      max_bpm: z.max > 0 ? z.max : null,
+    }),
+  );
 }
 
 /** HR time-in-zone buckets → `{ zone, minutes }` for zones with any time. */
 function buildZones(
-    buckets?: HrZoneBucket[] | null,
+  buckets?: HrZoneBucket[] | null,
 ): Array<Record<string, unknown>> | null {
-    if (!buckets || buckets.length === 0) return null
-    const out = buckets
-        .map((b, i) => ({ zone: i + 1, minutes: round(b.time / 60, 1) }))
-        .filter((z) => z.minutes > 0)
-    return out.length > 0 ? out : null
+  if (!buckets || buckets.length === 0) return null;
+  const out = buckets
+    .map((b, i) => ({ zone: i + 1, minutes: round(b.time / 60, 1) }))
+    .filter((z) => z.minutes > 0);
+  return out.length > 0 ? out : null;
 }
 
 /** Drop entries whose value is null/undefined so the JSON payload stays tight. */
 function dropNulls(obj: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(Object.entries(obj).filter(([, v]) => v != null))
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v != null));
 }

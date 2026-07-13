@@ -3,46 +3,46 @@
 // description block. The OpenAI call itself stays with the callers (preview
 // captures the payload between gather and generate). No Telegram, no fs.
 
-import { buildTrainingContext, type TrainingContext } from "./context.js"
-import type { SummaryExtras } from "./openai.js"
+import { buildTrainingContext, type TrainingContext } from './context.js';
+import type { SummaryExtras } from './openai.js';
 import {
-    getActivityStreams,
-    getActivityZones,
-    getAthlete,
-    getAthleteZones,
-    listAthleteActivities,
-    type StravaActivity,
-    type StravaStreamSet,
-} from "./strava.js"
-import { analyzeStreams, type StreamMetrics } from "./streams.js"
-import { formatWeatherLine, type WeatherSummary } from "./weather.js"
+  getActivityStreams,
+  getActivityZones,
+  getAthlete,
+  getAthleteZones,
+  listAthleteActivities,
+  type StravaActivity,
+  type StravaStreamSet,
+} from './strava.js';
+import { analyzeStreams, type StreamMetrics } from './streams.js';
+import { formatWeatherLine, type WeatherSummary } from './weather.js';
 
 // History to fetch for the training context: a full calendar month (≤31 days)
 // plus the rolling 28-day baseline, with slack for timezone skew.
-const CONTEXT_WINDOW_DAYS = 35
+const CONTEXT_WINDOW_DAYS = 35;
 
-export const MARKER = "⚙️" // marks activities we already summarized, so we never double-process
+export const MARKER = '⚙️'; // marks activities we already summarized, so we never double-process
 
 // The runner's date of birth (ISO YYYY-MM-DD), used to derive an age-based max-HR
 // estimate for training-zone classification. Override with the RUNNER_DOB env var.
-const DEFAULT_RUNNER_DOB = "2002-01-30"
+const DEFAULT_RUNNER_DOB = '2002-01-30';
 
 /** Everything generateSummary/buildAnalysisPayload need, plus caller diagnostics. */
 export interface SummaryInputs {
-    context: TrainingContext
-    extras: SummaryExtras
-    /** How many recent activities informed the context (for progress logging). */
-    recentCount: number
-    /** Whether raw streams existed (streamMetrics can still be null). */
-    hasStreams: boolean
+  context: TrainingContext;
+  extras: SummaryExtras;
+  /** How many recent activities informed the context (for progress logging). */
+  recentCount: number;
+  /** Whether raw streams existed (streamMetrics can still be null). */
+  hasStreams: boolean;
 }
 
 export interface GatherOptions {
-    now?: Date
-    /** Weather fetched by the caller (it's needed before the degenerate check). */
-    weather?: WeatherSummary | null
-    /** Called once per failed best-effort fetch; default is to stay silent. */
-    onWarn?: (message: string, error: unknown) => void
+  now?: Date;
+  /** Weather fetched by the caller (it's needed before the degenerate check). */
+  weather?: WeatherSummary | null;
+  /** Called once per failed best-effort fetch; default is to stay silent. */
+  onWarn?: (message: string, error: unknown) => void;
 }
 
 /**
@@ -54,61 +54,50 @@ export interface GatherOptions {
  * we have.
  */
 export async function gatherSummaryInputs(
-    activityId: number,
-    activity: StravaActivity,
-    accessToken: string,
-    options: GatherOptions = {},
+  activityId: number,
+  activity: StravaActivity,
+  accessToken: string,
+  options: GatherOptions = {},
 ): Promise<SummaryInputs> {
-    const now = options.now ?? new Date()
-    const onWarn = options.onWarn ?? (() => {})
-    const after =
-        Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400
+  const now = options.now ?? new Date();
+  const onWarn = options.onWarn ?? (() => {});
+  const after = Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400;
 
-    const [athlete, recent, zones, athleteHrZones, streams] =
-        await Promise.all([
-            getAthlete(accessToken).catch((err: unknown) => {
-                onWarn("Could not fetch athlete profile", err)
-                return null
-            }),
-            listAthleteActivities(accessToken, { after }).catch(
-                (err: unknown) => {
-                    onWarn("Could not fetch recent activities", err)
-                    return [] as StravaActivity[]
-                },
-            ),
-            getActivityZones(activityId, accessToken).catch((err: unknown) => {
-                onWarn("Could not fetch HR zones", err)
-                return null
-            }),
-            getAthleteZones(accessToken).catch((err: unknown) => {
-                onWarn("Could not fetch athlete zones", err)
-                return null
-            }),
-            getActivityStreams(activityId, accessToken).catch(
-                (err: unknown) => {
-                    onWarn("Could not fetch streams", err)
-                    return null
-                },
-            ),
-        ])
+  const [athlete, recent, zones, athleteHrZones, streams] = await Promise.all([
+    getAthlete(accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch athlete profile', err);
+      return null;
+    }),
+    listAthleteActivities(accessToken, { after }).catch((err: unknown) => {
+      onWarn('Could not fetch recent activities', err);
+      return [] as StravaActivity[];
+    }),
+    getActivityZones(activityId, accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch HR zones', err);
+      return null;
+    }),
+    getAthleteZones(accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch athlete zones', err);
+      return null;
+    }),
+    getActivityStreams(activityId, accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch streams', err);
+      return null;
+    }),
+  ]);
 
-    return {
-        context: buildTrainingContext(
-            activity,
-            recent,
-            now,
-            resolveRunnerDob(),
-        ),
-        extras: {
-            athleteFirstName: athlete?.firstname,
-            timeInZones: zones,
-            athleteHrZones,
-            weather: options.weather ?? null,
-            streamMetrics: safeAnalyzeStreams(streams, activity, onWarn),
-        },
-        recentCount: recent.length,
-        hasStreams: streams != null,
-    }
+  return {
+    context: buildTrainingContext(activity, recent, now, resolveRunnerDob()),
+    extras: {
+      athleteFirstName: athlete?.firstname,
+      timeInZones: zones,
+      athleteHrZones,
+      weather: options.weather ?? null,
+      streamMetrics: safeAnalyzeStreams(streams, activity, onWarn),
+    },
+    recentCount: recent.length,
+    hasStreams: streams != null,
+  };
 }
 
 /**
@@ -116,15 +105,15 @@ export async function gatherSummaryInputs(
  * (no title), then a credits/marker finisher — blank line between each.
  */
 export function composeSummaryBlock(
-    weather: WeatherSummary | null,
-    body: string,
-    usedAi: boolean,
+  weather: WeatherSummary | null,
+  body: string,
+  usedAi: boolean,
 ): string {
-    const parts: string[] = []
-    if (weather) parts.push(formatWeatherLine(weather))
-    parts.push(body)
-    parts.push(buildFinisher(Boolean(weather), usedAi))
-    return parts.join("\n\n")
+  const parts: string[] = [];
+  if (weather) parts.push(formatWeatherLine(weather));
+  parts.push(body);
+  parts.push(buildFinisher(Boolean(weather), usedAi));
+  return parts.join('\n\n');
 }
 
 /**
@@ -133,12 +122,12 @@ export function composeSummaryBlock(
  * is always present — even for a degenerate recording with no weather.
  */
 function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
-    const credits: string[] = []
-    if (usedAi) credits.push("Automaattinen yhteenveto")
-    if (hasWeather) credits.push("Säätiedot: Ilmatieteen laitos")
-    return credits.length
-        ? `${MARKER} ${credits.join(" / ")}`
-        : `${MARKER} Automaattinen merkintä`
+  const credits: string[] = [];
+  if (usedAi) credits.push('Automaattinen yhteenveto');
+  if (hasWeather) credits.push('Säätiedot: Ilmatieteen laitos');
+  return credits.length
+    ? `${MARKER} ${credits.join(' / ')}`
+    : `${MARKER} Automaattinen merkintä`;
 }
 
 /**
@@ -147,17 +136,17 @@ function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
  * failure just means the pacing block ships without stream-based fields.
  */
 function safeAnalyzeStreams(
-    streams: StravaStreamSet | null,
-    activity: StravaActivity,
-    onWarn: (message: string, error: unknown) => void,
+  streams: StravaStreamSet | null,
+  activity: StravaActivity,
+  onWarn: (message: string, error: unknown) => void,
 ): StreamMetrics | null {
-    if (!streams) return null
-    try {
-        return analyzeStreams(streams, activity)
-    } catch (err) {
-        onWarn("Stream analysis failed", err)
-        return null
-    }
+  if (!streams) return null;
+  try {
+    return analyzeStreams(streams, activity);
+  } catch (err) {
+    onWarn('Stream analysis failed', err);
+    return null;
+  }
 }
 
 /**
@@ -165,8 +154,8 @@ function safeAnalyzeStreams(
  * default. Falls back to the default if the env value can't be parsed.
  */
 function resolveRunnerDob(): Date {
-    const raw = process.env.RUNNER_DOB || DEFAULT_RUNNER_DOB
-    const parsed = new Date(raw)
-    if (Number.isNaN(parsed.getTime())) return new Date(DEFAULT_RUNNER_DOB)
-    return parsed
+  const raw = process.env.RUNNER_DOB || DEFAULT_RUNNER_DOB;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return new Date(DEFAULT_RUNNER_DOB);
+  return parsed;
 }

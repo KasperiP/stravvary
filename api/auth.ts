@@ -3,92 +3,90 @@
 // app with your Strava account, and copy the STRAVA_REFRESH_TOKEN it shows into
 // your Vercel env vars.
 
-import type { VercelRequest, VercelResponse } from "@vercel/node"
+import type { VercelRequest, VercelResponse } from '@vercel/node';
 
-import { exchangeAuthCode } from "../lib/strava.js"
+import { exchangeAuthCode } from '../lib/strava.js';
 
-const SCOPE = "activity:read_all,activity:write,profile:read_all"
+const SCOPE = 'activity:read_all,activity:write,profile:read_all';
 
 export default async function handler(
-    req: VercelRequest,
-    res: VercelResponse,
+  req: VercelRequest,
+  res: VercelResponse,
 ): Promise<void> {
-    const clientId = process.env.STRAVA_CLIENT_ID
-    if (!clientId) {
-        sendPage(
-            res,
-            500,
-            errorPage(
-                "Missing configuration",
-                "<code>STRAVA_CLIENT_ID</code> is not set. Add it to your Vercel environment variables and redeploy.",
-                { retry: false },
-            ),
-        )
-        return
-    }
+  const clientId = process.env.STRAVA_CLIENT_ID;
+  if (!clientId) {
+    sendPage(
+      res,
+      500,
+      errorPage(
+        'Missing configuration',
+        '<code>STRAVA_CLIENT_ID</code> is not set. Add it to your Vercel environment variables and redeploy.',
+        { retry: false },
+      ),
+    );
+    return;
+  }
 
-    const redirectUri = `https://${req.headers.host}/api/auth`
-    const code = firstValue(req.query["code"])
-    const error = firstValue(req.query["error"])
+  const redirectUri = `https://${req.headers.host}/api/auth`;
+  const code = firstValue(req.query['code']);
+  const error = firstValue(req.query['error']);
 
-    if (error) {
-        sendPage(
-            res,
-            400,
-            errorPage(
-                "Authorization failed",
-                `Strava returned <code>${escapeHtml(error)}</code>. If you denied access by accident, just try again.`,
-            ),
-        )
-        return
-    }
+  if (error) {
+    sendPage(
+      res,
+      400,
+      errorPage(
+        'Authorization failed',
+        `Strava returned <code>${escapeHtml(error)}</code>. If you denied access by accident, just try again.`,
+      ),
+    );
+    return;
+  }
 
-    // Step 1: no code yet -> show a landing page with a "Connect with Strava" button.
-    if (!code) {
-        const url =
-            `https://www.strava.com/oauth/authorize` +
-            `?client_id=${encodeURIComponent(clientId)}` +
-            `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-            `&response_type=code` +
-            `&approval_prompt=auto` +
-            `&scope=${encodeURIComponent(SCOPE)}`
-        sendPage(res, 200, landingPage(url))
-        return
-    }
+  // Step 1: no code yet -> show a landing page with a "Connect with Strava" button.
+  if (!code) {
+    const url =
+      `https://www.strava.com/oauth/authorize` +
+      `?client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&response_type=code` +
+      `&approval_prompt=auto` +
+      `&scope=${encodeURIComponent(SCOPE)}`;
+    sendPage(res, 200, landingPage(url));
+    return;
+  }
 
-    // Step 2: exchange the code for tokens.
-    try {
-        const data = await exchangeAuthCode(code)
-        const athlete =
-            `${data.athlete?.firstname ?? ""} ${data.athlete?.lastname ?? ""}`.trim()
-        sendPage(res, 200, successPage(athlete, data.refresh_token))
-    } catch (err) {
-        sendPage(
-            res,
-            500,
-            errorPage(
-                "Token exchange failed",
-                escapeHtml(
-                    err instanceof Error
-                        ? err.message
-                        : "Token exchange failed",
-                ),
-            ),
-        )
-    }
+  // Step 2: exchange the code for tokens.
+  try {
+    const data = await exchangeAuthCode(code);
+    const athlete =
+      `${data.athlete?.firstname ?? ''} ${data.athlete?.lastname ?? ''}`.trim();
+    sendPage(res, 200, successPage(athlete, data.refresh_token));
+  } catch (err) {
+    sendPage(
+      res,
+      500,
+      errorPage(
+        'Token exchange failed',
+        escapeHtml(
+          err instanceof Error ? err.message : 'Token exchange failed',
+        ),
+      ),
+    );
+  }
 }
 
 /** Query params can arrive as string | string[]; take the first value. */
 function firstValue(value: string | string[] | undefined): string | undefined {
-    return Array.isArray(value) ? value[0] : value
+  return Array.isArray(value) ? value[0] : value;
 }
 
 function escapeHtml(input: string): string {
-    return input
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 // ---------------------------------------------------------------------------
@@ -96,15 +94,15 @@ function escapeHtml(input: string): string {
 // ---------------------------------------------------------------------------
 
 interface Page {
-    title: string
-    content: string
-    script?: string
+  title: string;
+  content: string;
+  script?: string;
 }
 
 function landingPage(authorizeUrl: string): Page {
-    return {
-        title: "Connect with Strava",
-        content: `
+  return {
+    title: 'Connect with Strava',
+    content: `
       <h1>Connect your Strava account</h1>
       <p class="lead">
         One-time setup: authorize this app so it can append an AI coaching
@@ -118,14 +116,14 @@ function landingPage(authorizeUrl: string): Page {
       </ul>
       <a class="btn" href="${escapeHtml(authorizeUrl)}">${stravaMark(20)}Connect with Strava</a>
       <p class="fine">You'll be redirected to strava.com to approve access.</p>`,
-    }
+  };
 }
 
 function successPage(athlete: string, refreshToken: string): Page {
-    return {
-        title: "Connected",
-        content: `
-      <span class="badge">${checkIcon()}Authorized${athlete ? ` as ${escapeHtml(athlete)}` : ""}</span>
+  return {
+    title: 'Connected',
+    content: `
+      <span class="badge">${checkIcon()}Authorized${athlete ? ` as ${escapeHtml(athlete)}` : ''}</span>
       <h1>You're connected!</h1>
       <p class="lead">Add this refresh token to your Vercel environment variables, then redeploy:</p>
       <div class="tokenbox">
@@ -140,7 +138,7 @@ function successPage(athlete: string, refreshToken: string): Page {
         <li>Redeploy the app</li>
         <li>Done — you can close this page</li>
       </ol>`,
-        script: `
+    script: `
     <script>
       function copyToken(btn) {
         navigator.clipboard.writeText(document.getElementById("token").textContent).then(() => {
@@ -149,30 +147,30 @@ function successPage(athlete: string, refreshToken: string): Page {
         })
       }
     </script>`,
-    }
+  };
 }
 
 function errorPage(
-    title: string,
-    messageHtml: string,
-    { retry = true }: { retry?: boolean } = {},
+  title: string,
+  messageHtml: string,
+  { retry = true }: { retry?: boolean } = {},
 ): Page {
-    return {
-        title,
-        content: `
+  return {
+    title,
+    content: `
       <h1>${escapeHtml(title)}</h1>
       <p class="lead">${messageHtml}</p>
-      ${retry ? `<a class="btn" href="/api/auth">${stravaMark(20)}Try again</a>` : ""}`,
-    }
+      ${retry ? `<a class="btn" href="/api/auth">${stravaMark(20)}Try again</a>` : ''}`,
+  };
 }
 
 function sendPage(res: VercelResponse, status: number, page: Page): void {
-    res.setHeader("Content-Type", "text/html; charset=utf-8")
-    res.status(status).send(renderPage(page))
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.status(status).send(renderPage(page));
 }
 
-function renderPage({ title, content, script = "" }: Page): string {
-    return `<!doctype html>
+function renderPage({ title, content, script = '' }: Page): string {
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -286,14 +284,14 @@ function renderPage({ title, content, script = "" }: Page): string {
     </section>
   </main>${script}
 </body>
-</html>`
+</html>`;
 }
 
 /** The Strava chevron mark as an inline SVG (inherits currentColor). */
 function stravaMark(size: number): string {
-    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.387 17.944l-2.089-4.116h-3.065L15.387 24l5.15-10.172h-3.066m-7.008-5.599l2.836 5.598h4.172L10.463 0l-7 13.828h4.169"/></svg>`
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.387 17.944l-2.089-4.116h-3.065L15.387 24l5.15-10.172h-3.066m-7.008-5.599l2.836 5.598h4.172L10.463 0l-7 13.828h4.169"/></svg>`;
 }
 
 function checkIcon(): string {
-    return `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="#fc5200" fill-opacity=".14"/><path d="M4.6 8.2l2.3 2.3 4.5-4.6" stroke="#fc5200" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`
+  return `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="#fc5200" fill-opacity=".14"/><path d="M4.6 8.2l2.3 2.3 4.5-4.6" stroke="#fc5200" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
 }

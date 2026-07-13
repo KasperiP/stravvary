@@ -12,12 +12,12 @@ Written in TypeScript (strict, NodeNext). Type-check locally with `pnpm install 
 
 1. You finish a run → Strava sends a `create` event to `/api/webhook`
 2. The function acks immediately, then in the background:
-    - refreshes your Strava access token
-    - fetches the activity (its per-km splits, laps and best efforts come free in this response)
-    - **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`) — nothing is written for other sports
-    - fetches this run's heart-rate time-in-zone, your name, and your last ~5 weeks of activities to build a training context (calendar week/month load so far, a rolling 28-day baseline, intensity distribution, pace vs. your normal)
-    - asks OpenAI for a short Finnish coaching analysis — pacing/splits, interval execution, best efforts and zone distribution — of the run in that context
-    - appends it to the description (marked with ⚙️ so it never double-processes)
+   - refreshes your Strava access token
+   - fetches the activity (its per-km splits, laps and best efforts come free in this response)
+   - **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`) — nothing is written for other sports
+   - fetches this run's heart-rate time-in-zone, your name, and your last ~5 weeks of activities to build a training context (calendar week/month load so far, a rolling 28-day baseline, intensity distribution, pace vs. your normal)
+   - asks OpenAI for a short Finnish coaching analysis — pacing/splits, interval execution, best efforts and zone distribution — of the run in that context
+   - appends it to the description (marked with ⚙️ so it never double-processes)
 
 Only `create` events are processed — `update` events are ignored on purpose, otherwise editing the description would trigger an infinite loop.
 
