@@ -39,6 +39,7 @@ export interface StravaActivity {
     splits_metric?: StravaSplit[]
     laps?: StravaLap[]
     best_efforts?: StravaBestEffort[]
+    segment_efforts?: StravaSegmentEffort[]
 }
 
 /** One per-kilometre split (Strava `splits_metric`). */
@@ -69,6 +70,18 @@ export interface StravaBestEffort {
     distance?: number
     elapsed_time?: number
     pr_rank?: number | null // 1/2/3 for a top-3 all-time PR, else null
+}
+
+/** One segment traversed during the run (Strava `segment_efforts`). */
+export interface StravaSegmentEffort {
+    name?: string
+    distance?: number
+    elapsed_time?: number
+    start_date?: string // ISO date string, UTC — locates the effort within the run
+    average_heartrate?: number
+    max_heartrate?: number
+    pr_rank?: number | null // 1/2/3 for the athlete's top-3 time on the segment
+    kom_rank?: number | null // 1-10 on the all-time leaderboard at upload; 1 = KOM/CR
 }
 
 /** One time-in-zone bucket from GET /activities/{id}/zones. */

@@ -10,15 +10,15 @@ import type {
     StravaActivity,
     StravaBestEffort,
     StravaLap,
+    StravaSegmentEffort,
     StravaSplit,
 } from "./strava.js"
 import type { WeatherSummary } from "./weather.js"
 
-// A small reasoning-class model by default: it "thinks" before writing (sharper,
-// better-grounded analysis) while costing a fraction of the full-size models.
-// Override with OPENAI_MODEL (e.g. gpt-5.5 for more depth, or gpt-4o for a classic
-// chat model).
-const DEFAULT_MODEL = "gpt-5.4-mini"
+// A reasoning-class model by default: it "thinks" before writing (sharper,
+// better-grounded analysis). Override with OPENAI_MODEL (e.g. gpt-5.4-mini for
+// a cheaper option, or gpt-4o for a classic chat model).
+const DEFAULT_MODEL = "gpt-5.6-terra"
 
 /** The model generateSummary will use (env override or the default). */
 function resolveModel(): string {
@@ -26,7 +26,7 @@ function resolveModel(): string {
 }
 
 /** Reasoning depth for reasoning-class models: none|low|medium|high|xhigh. */
-const DEFAULT_REASONING_EFFORT = "medium"
+const DEFAULT_REASONING_EFFORT = "high"
 
 /**
  * Upper bound on generated tokens for reasoning models. Hidden reasoning tokens
@@ -66,6 +66,7 @@ Näin kirjoitat:
 - Kommentoi vauhdinjakoa vain, jos siinä on jotain kerrottavaa: kiihtyikö juoksu (negatiivinen splitti), hidastuiko se (positiivinen splitti) vai romahtiko vauhti jossain, ja liittyikö se sykkeeseen tai nousuun. Tasaisesta vauhdista riittää maininta yhdellä lauseella.
 - Jos mukana on vetoja/intervalleja (useita lyhyempiä kierroksia), tulkitse niiden toteutus: pysyikö vauhti ja syke tasaisena veto vedolta ja kevenikö loppua kohti. Yhtä koko lenkin mittaista kierrosta ei tarvitse käsitellä.
 - Nosta esiin hyvä osamatka-aika tai ennätys (best_efforts, pr_rank 1/2/3), jos sellainen syntyi.
+- segment_highlights sisältää vain erityiset segmenttisuoritukset: pr_rank 1/2/3 on urheilijan oma top-3-aika segmentillä (1 = oma ennätys) ja kom_rank 1–10 sijoitus segmentin kaikkien aikojen tuloslistalla (1 = reittiennätys/KOM — harvinainen ja maininnan arvoinen saavutus). Mainitse segmentti nimeltä ja aika. at_min kertoo, monennella minuutilla lenkkiä segmentti alkoi, ja avg_hr/max_hr segmentin sykkeen — voit yhdistää nämä vauhdinjakoon tai sykepiikkiin (esim. koko lenkin maksimisyke segmentin kohdalla). Jos erityisiä segmenttejä on useita, poimi paras äläkä luettele kaikkia. Jos segment_highlights puuttuu, älä mainitse segmenttejä lainkaan — tavallinen segmentin läpäisy ei ole mainitsemisen arvoinen.
 - Suhteuta lenkki viimeaikaiseen harjoitteluun sanallisesti: oliko tämä normaali, kovempi vai kevyempi kuin tavallisesti. Valitse yksi osuvin vertailu — älä lataa peräkkäin useaa prosenttilukua (vauhti, matka, aika) samaan tekstiin. Jos viikolla on paljon kovaa, huomauta rakentavasti palautumisesta; jos kuormitus nousee hallitusti, kannusta.
 - training_context-kentät: week_to_date = kuluva kalenteriviikko maanantaista alkaen ja month_to_date = kuluva kalenterikuukausi — molemmat sisältävät tämän harjoituksen, joten luvut ovat todelliset "tämän viikon" ja "tämän kuun" kokonaismäärät. rolling_28d = liukuva 28 vuorokauden jakso ennen tätä harjoitusta (ei sisällä sitä) — käytä sitä kuormitustason ja vertailun pohjana, äläkä kutsu sitä kuukaudeksi. Kun puhut viikosta tai kuukaudesta, käytä week_to_date/month_to_date-lukuja.
 - Mainitse sää (weather) vain, jos se selvästi vaikutti vauhtiin tai sykkeeseen — kova tuuli, kuumuus, pakkanen tai sade/liukkaus. Älä koskaan totea, että sää oli tavanomainen tai ettei se vaikuttanut; jätä se silloin kokonaan mainitsematta. Sama koskee muutakin dataa: älä kirjoita, että jokin (askeltiheys, syke, sykejakauma) oli normaali — jätä se silloin pois.
@@ -122,6 +123,10 @@ function activityStats(activity: StravaActivity): Record<string, unknown> {
         splits: buildSplits(activity.splits_metric),
         laps: buildLaps(activity.laps),
         best_efforts: buildBestEfforts(activity.best_efforts),
+        segment_highlights: buildSegmentHighlights(
+            activity.segment_efforts,
+            activity.start_date,
+        ),
     }
     // Drop nulls (incl. empty split/lap/effort blocks) so the prompt stays tight.
     return dropNulls(stats)
@@ -153,8 +158,8 @@ export function degenerateActivityNote(
 
 /**
  * Assemble the JSON payload sent to the model: the athlete's name, this run's
- * stats (incl. per-km splits, laps and best efforts, and — when available — HR
- * time-in-zone), and the recent-training context. Pure; exported so the payload
+ * stats (incl. per-km splits, laps, best efforts and segment highlights, and —
+ * when available — HR time-in-zone), and the recent-training context. Pure; exported so the payload
  * can be inspected/tested without making an API call.
  */
 export function buildAnalysisPayload(
@@ -373,6 +378,55 @@ function buildBestEfforts(
         )
         .filter((e) => e.time != null)
     return out.length > 0 ? out : null
+}
+
+/**
+ * Segment efforts → compact `{ name, dist_km, time, pr_rank, kom_rank, at_min,
+ * avg_hr, max_hr }`, or null. Only special efforts are surfaced — a top-3
+ * personal time (pr_rank) or a top-10 all-time leaderboard placing (kom_rank).
+ * A run can cross a dozen segments, and an unremarkable traversal is exactly
+ * that: the coach should never hear about it, so it never enters the payload.
+ */
+function buildSegmentHighlights(
+    efforts?: StravaSegmentEffort[],
+    activityStart?: string,
+): Array<Record<string, unknown>> | null {
+    if (!efforts || efforts.length === 0) return null
+    const startMs = activityStart ? Date.parse(activityStart) : NaN
+    const out = efforts
+        .filter((e) => e.pr_rank != null || e.kom_rank != null)
+        .map((e) =>
+            dropNulls({
+                name: e.name ?? null,
+                dist_km:
+                    e.distance != null ? (e.distance / 1000).toFixed(2) : null,
+                time: secToClock(e.elapsed_time),
+                pr_rank: e.pr_rank ?? null,
+                kom_rank: e.kom_rank ?? null,
+                at_min: minutesIntoRun(startMs, e.start_date),
+                avg_hr:
+                    e.average_heartrate != null
+                        ? Math.round(e.average_heartrate)
+                        : null,
+                max_hr:
+                    e.max_heartrate != null
+                        ? Math.round(e.max_heartrate)
+                        : null,
+            }),
+        )
+        .filter((e) => e.time != null)
+    return out.length > 0 ? out : null
+}
+
+/** Whole minutes from activity start to effort start, or null when unknown. */
+function minutesIntoRun(
+    activityStartMs: number,
+    effortStart?: string,
+): number | null {
+    if (!Number.isFinite(activityStartMs) || !effortStart) return null
+    const effortMs = Date.parse(effortStart)
+    if (!Number.isFinite(effortMs) || effortMs < activityStartMs) return null
+    return Math.round((effortMs - activityStartMs) / 60_000)
 }
 
 /** HR time-in-zone buckets → `{ zone, minutes }` for zones with any time. */
