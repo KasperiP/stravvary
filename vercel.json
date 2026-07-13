@@ -1,0 +1,9 @@
+{
+  "redirects": [
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/api/auth",
+      "permanent": false
+    }
+  ]
+}

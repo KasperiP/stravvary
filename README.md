@@ -75,7 +75,7 @@ Redeploy after adding variables.
 
 ### 3. Authorize your Strava account
 
-Open `https://your-app.vercel.app/api/auth` in a browser, click **Connect with Strava**, click "Authorize" on Strava, and copy the `STRAVA_REFRESH_TOKEN` shown. Add it to the Vercel env vars and redeploy.
+Open `https://your-app.vercel.app` in a browser (every non-API path redirects to `/api/auth`), click **Connect with Strava**, click "Authorize" on Strava, and copy the `STRAVA_REFRESH_TOKEN` shown. Add it to the Vercel env vars and redeploy.
 
 > The refresh token needs the `activity:read_all,activity:write,profile:read_all` scopes — the auth helper requests them for you (`profile:read_all` lets the summary use your configured HR zones instead of an age-based estimate). The token shown on the "My API Application" settings page only has `read` scope and will NOT work.
 
