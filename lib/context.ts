@@ -20,6 +20,7 @@ import {
     type EfficiencyTrend,
     type LoadRatio,
 } from "./metrics.js"
+import { round } from "./num.js"
 import type { StravaActivity } from "./strava.js"
 
 const DAY_MS = 86_400_000
@@ -343,9 +344,4 @@ function avg(values: Array<number | undefined>): number | null {
         }
     }
     return count > 0 ? sum / count : null
-}
-
-function round(n: number, decimals: number): number {
-    const factor = 10 ** decimals
-    return Math.round(n * factor) / factor
 }

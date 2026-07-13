@@ -21,7 +21,7 @@ Only `create` events are processed — `update` events are ignored on purpose, o
 
 ## Cost
 
-One OpenAI call per run, on the default model **`gpt-5.4-mini`** (a small reasoning model) at `reasoning_effort=medium`. Rough per-run token usage:
+One OpenAI call per run. The default model is **`gpt-5.6-terra`** at `reasoning_effort=high`; the worked example below is priced for the cheaper **`gpt-5.4-mini`** (a small reasoning model) at `reasoning_effort=medium`. Rough per-run token usage:
 
 |             | Input tokens (system prompt + run data + context) | Output tokens (visible text + hidden reasoning)   |
 | ----------- | ------------------------------------------------- | ------------------------------------------------- |
@@ -61,8 +61,8 @@ Then in the Vercel dashboard (Project → Settings → Environment Variables) ad
 | `STRAVA_CLIENT_SECRET`    | from step 1                                                                                                |
 | `STRAVA_VERIFY_TOKEN`     | any random string you invent                                                                               |
 | `OPENAI_API_KEY`          | from https://platform.openai.com/api-keys                                                                  |
-| `OPENAI_MODEL`            | optional, defaults to `gpt-5.4-mini`                                                                       |
-| `OPENAI_REASONING_EFFORT` | optional; `none`/`low`/`medium`/`high`/`xhigh`, defaults to `medium`                                       |
+| `OPENAI_MODEL`            | optional, defaults to `gpt-5.6-terra`                                                                      |
+| `OPENAI_REASONING_EFFORT` | optional; `none`/`low`/`medium`/`high`/`xhigh`, defaults to `high`                                         |
 | `STRAVA_ATHLETE_ID`       | optional; if set, only that athlete's activities are processed                                             |
 | `RUNNER_DOB`              | optional; runner's date of birth (`YYYY-MM-DD`) for an age-based max-HR estimate; defaults to `2002-01-30` |
 | `TELEGRAM_BOT_TOKEN`      | optional; Telegram bot token (from @BotFather) to also receive the summary/errors                          |
@@ -142,4 +142,4 @@ The code is defensive about all three:
 - Beyond raw stats, the payload carries **precomputed conclusions** so the model never does arithmetic: pacing shape and HR drift from the per-km splits (`lib/metrics.ts`), an acute:chronic load ratio and an aerobic efficiency-factor trend from the 35-day history, plus stream-derived aerobic decoupling, grade-adjusted pace (Minetti) and surge/fade facts (`lib/streams.ts`). Streams are reduced in memory — the time series itself is never sent to the model.
 - To change the summary style/language, edit the prompt in `lib/openai.ts` (`SYSTEM_PROMPT` / `generateSummary`). The training-context aggregation (window sizes, intensity thresholds) lives in `lib/context.ts`.
 - Broken/test recordings (near-zero distance **and** duration) skip the AI call and get a short honest "nothing to analyze" note instead of a fabricated analysis. The thresholds are `MIN_ANALYZABLE_DISTANCE_M` / `MIN_ANALYZABLE_MOVING_SECONDS` in `lib/openai.ts`.
-- The default model is `gpt-5.4-mini`, a small reasoning ("thinking") model — sharp, well-grounded analysis at a fraction of the cost (see [Cost](#cost)). Reasoning depth defaults to `medium`; override it with `OPENAI_REASONING_EFFORT` (`none`/`low`/`medium`/`high`/`xhigh`). Override the model with `OPENAI_MODEL` (e.g. `gpt-5.5` for more depth) — the code auto-detects reasoning models (o-series / `gpt-5`+) and sends the right request shape (`max_completion_tokens` + `reasoning_effort`, no custom `temperature`); pointing it at `gpt-4o` transparently falls back to the classic `max_tokens` + `temperature` shape. See `isReasoningModel` in `lib/openai.ts`.
+- The default model is `gpt-5.6-terra`, a reasoning ("thinking") model. Reasoning depth defaults to `high`; override it with `OPENAI_REASONING_EFFORT` (`none`/`low`/`medium`/`high`/`xhigh`). Override the model with `OPENAI_MODEL` (e.g. `gpt-5.4-mini` for a cheaper option, see [Cost](#cost)) — the code auto-detects reasoning models (o-series / `gpt-5`+) and sends the right request shape (`max_completion_tokens` + `reasoning_effort`, no custom `temperature`); pointing it at `gpt-4o` transparently falls back to the classic `max_tokens` + `temperature` shape. See `isReasoningModel` in `lib/openai.ts`.

@@ -9,6 +9,7 @@
 //
 // Pure functions, no I/O.
 
+import { paceMinPerKm, round, sum } from "./num.js"
 import type { StravaActivity, StravaStreamSet } from "./strava.js"
 
 /** Longest interval one sample may represent — beyond this it's a pause gap. */
@@ -88,7 +89,7 @@ export function analyzeStreams(
         decoupling_pct: computeDecoupling(moving, movingTime, avgSpeed),
         gap_min_per_km: gap?.pace ?? null,
         gap_vs_pace_pct: gap?.vsPacePct ?? null,
-        fastest_1min_pace: oneMin ? paceClock(oneMin.speed) : null,
+        fastest_1min_pace: oneMin ? paceMinPerKm(oneMin.speed) : null,
         fastest_1min_at_min: oneMin ? Math.round(oneMin.startT / 60) : null,
         surge_count: countSurges(moving, avgSpeed),
         terminal_fade_pct: terminalFade(moving, movingTime),
@@ -244,7 +245,7 @@ function computeGap(
     const vsPacePct = round((gapSpeed / avgSpeed - 1) * 100, 1)
     if (Math.abs(vsPacePct) < MIN_GAP_DELTA_PCT) return null
 
-    const pace = paceClock(gapSpeed)
+    const pace = paceMinPerKm(gapSpeed)
     return pace != null ? { pace, vsPacePct } : null
 }
 
@@ -349,30 +350,6 @@ function terminalFade(moving: Sample[], movingTime: number): number | null {
 
 // --- small helpers ---------------------------------------------------------
 
-/** Format m/s as a "M:SS" pace per kilometre (duplicated from openai.ts scale). */
-function paceClock(speed: number): string | null {
-    if (!speed || speed <= 0) return null
-    const secPerKm = 1000 / speed
-    let min = Math.floor(secPerKm / 60)
-    let sec = Math.round(secPerKm % 60)
-    if (sec === 60) {
-        min += 1
-        sec = 0
-    }
-    return `${min}:${String(sec).padStart(2, "0")}`
-}
-
 function clamp(n: number, lo: number, hi: number): number {
     return Math.min(hi, Math.max(lo, n))
-}
-
-function sum(values: number[]): number {
-    let total = 0
-    for (const v of values) total += v
-    return total
-}
-
-function round(n: number, decimals: number): number {
-    const factor = 10 ** decimals
-    return Math.round(n * factor) / factor
 }

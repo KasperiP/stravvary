@@ -6,6 +6,7 @@
 import type { TrainingContext } from "./context.js"
 import { fetchWithRetry } from "./http.js"
 import { analyzePacing } from "./metrics.js"
+import { paceMinPerKm, round } from "./num.js"
 import type {
     AthleteHrZone,
     HrZoneBucket,
@@ -303,19 +304,6 @@ function isFootSport(sport?: string): boolean {
     return sport != null && FOOT_SPORTS.has(sport)
 }
 
-/** Format m/s as a "M:SS" pace per kilometre. */
-function paceMinPerKm(speed?: number): string | null {
-    if (!speed || speed <= 0) return null
-    const secPerKm = 1000 / speed
-    let min = Math.floor(secPerKm / 60)
-    let sec = Math.round(secPerKm % 60)
-    if (sec === 60) {
-        min += 1
-        sec = 0
-    }
-    return `${min}:${String(sec).padStart(2, "0")}`
-}
-
 /** Format a duration in seconds as "M:SS" (or "H:MM:SS" past an hour). */
 function secToClock(sec?: number): string | null {
     if (sec == null || sec <= 0) return null
@@ -500,9 +488,4 @@ function buildZones(
 /** Drop entries whose value is null/undefined so the JSON payload stays tight. */
 function dropNulls(obj: Record<string, unknown>): Record<string, unknown> {
     return Object.fromEntries(Object.entries(obj).filter(([, v]) => v != null))
-}
-
-function round(n: number, decimals: number): number {
-    const factor = 10 ** decimals
-    return Math.round(n * factor) / factor
 }

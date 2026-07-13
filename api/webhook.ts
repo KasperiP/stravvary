@@ -1,34 +1,20 @@
 import { waitUntil } from "@vercel/functions"
 import type { VercelRequest, VercelResponse } from "@vercel/node"
-import { buildTrainingContext } from "../lib/context.js"
 import { degenerateActivityNote, generateSummary } from "../lib/openai.js"
 import {
     getAccessToken,
     getActivity,
-    getActivityStreams,
-    getActivityZones,
-    getAthlete,
-    getAthleteZones,
     isRunSport,
-    listAthleteActivities,
-    type StravaActivity,
     StravaAuthError,
-    type StravaStreamSet,
     updateActivityDescription,
 } from "../lib/strava.js"
-import { analyzeStreams, type StreamMetrics } from "../lib/streams.js"
+import {
+    composeSummaryBlock,
+    gatherSummaryInputs,
+    MARKER,
+} from "../lib/summary.js"
 import { notifyProcessingFailed, notifySummaryAdded } from "../lib/telegram.js"
-import { formatWeatherLine, getRunWeather } from "../lib/weather.js"
-
-// History to fetch for the training context: a full calendar month (≤31 days)
-// plus the rolling 28-day baseline, with slack for timezone skew.
-const CONTEXT_WINDOW_DAYS = 35
-
-const MARKER = "⚙️" // marks activities we already summarized, so we never double-process
-
-// The runner's date of birth (ISO YYYY-MM-DD), used to derive an age-based max-HR
-// estimate for training-zone classification. Override with the RUNNER_DOB env var.
-const DEFAULT_RUNNER_DOB = "2002-01-30"
+import { getRunWeather } from "../lib/weather.js"
 
 interface StravaWebhookEvent {
     object_type?: string
@@ -143,75 +129,22 @@ async function processActivity(
     if (degenerate != null) {
         body = degenerate
     } else {
-        // Pull recent-training context (name + last ~5 weeks, covering the
-        // calendar week/month to date and a rolling 28-day baseline), this
-        // run's HR time-in-zone, the athlete's configured zone boundaries and
-        // the raw streams so the summary can reason about patterns and
-        // intensity, not just this one workout. All best-effort: if any call
-        // fails we still generate a summary from whatever we have.
-        const now = new Date()
-        const after =
-            Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400
-        const [athlete, recent, zones, athleteHrZones, streams] =
-            await Promise.all([
-                getAthlete(accessToken).catch((err: unknown) => {
-                    console.warn(
-                        "[webhook] Could not fetch athlete profile",
-                        err,
-                    )
-                    return null
-                }),
-                listAthleteActivities(accessToken, { after }).catch(
-                    (err: unknown) => {
-                        console.warn(
-                            "[webhook] Could not fetch recent activities",
-                            err,
-                        )
-                        return [] as StravaActivity[]
-                    },
-                ),
-                getActivityZones(activityId, accessToken).catch(
-                    (err: unknown) => {
-                        console.warn("[webhook] Could not fetch HR zones", err)
-                        return null
-                    },
-                ),
-                getAthleteZones(accessToken).catch((err: unknown) => {
-                    console.warn("[webhook] Could not fetch athlete zones", err)
-                    return null
-                }),
-                getActivityStreams(activityId, accessToken).catch(
-                    (err: unknown) => {
-                        console.warn("[webhook] Could not fetch streams", err)
-                        return null
-                    },
-                ),
-            ])
-
-        const context = buildTrainingContext(
+        const { context, extras } = await gatherSummaryInputs(
+            activityId,
             activity,
-            recent,
-            now,
-            resolveRunnerDob(),
+            accessToken,
+            {
+                weather,
+                onWarn: (msg, err) => console.warn(`[webhook] ${msg}`, err),
+            },
         )
-        body = await generateSummary(activity, context, {
-            athleteFirstName: athlete?.firstname,
-            timeInZones: zones,
-            athleteHrZones,
-            weather,
-            streamMetrics: safeAnalyzeStreams(streams, activity),
-        })
+        body = await generateSummary(activity, context, extras)
         usedAi = true
     }
 
-    // Compose the block: one-row weather (optional), the AI analysis (no title),
-    // then a credits/marker finisher — blank line between each. If the athlete
-    // already wrote a description, keep it and put the robot block below it.
-    const parts: string[] = []
-    if (weather) parts.push(formatWeatherLine(weather))
-    parts.push(body)
-    parts.push(buildFinisher(Boolean(weather), usedAi))
-    const summaryBlock = parts.join("\n\n")
+    // If the athlete already wrote a description, keep it and put the robot
+    // block below it.
+    const summaryBlock = composeSummaryBlock(weather, body, usedAi)
 
     const newDescription = activity.description
         ? `${activity.description}\n\n${summaryBlock}`
@@ -229,49 +162,6 @@ async function processActivity(
         summary: summaryBlock,
         elapsedMs: Date.now() - startedAt,
     })
-}
-
-/**
- * Credits + robot-marker line that closes every summary. The ⚙️ MARKER also serves
- * as the "already processed" guard (see the check in processActivity), so this line
- * is always present — even for a degenerate recording with no weather.
- */
-function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
-    const credits: string[] = []
-    if (usedAi) credits.push("Automaattinen yhteenveto")
-    if (hasWeather) credits.push("Säätiedot: Ilmatieteen laitos")
-    return credits.length
-        ? `${MARKER} ${credits.join(" / ")}`
-        : `${MARKER} Automaattinen merkintä`
-}
-
-/**
- * Reduce streams to derived metrics without letting a bug in the pure math
- * (untrusted, possibly odd-shaped arrays) take the whole summary down — a
- * failure just means the pacing block ships without stream-based fields.
- */
-function safeAnalyzeStreams(
-    streams: StravaStreamSet | null,
-    activity: StravaActivity,
-): StreamMetrics | null {
-    if (!streams) return null
-    try {
-        return analyzeStreams(streams, activity)
-    } catch (err) {
-        console.warn("[webhook] Stream analysis failed", err)
-        return null
-    }
-}
-
-/**
- * The runner's date of birth as a Date, from RUNNER_DOB (ISO YYYY-MM-DD) or the
- * default. Falls back to the default if the env value can't be parsed.
- */
-function resolveRunnerDob(): Date {
-    const raw = process.env.RUNNER_DOB || DEFAULT_RUNNER_DOB
-    const parsed = new Date(raw)
-    if (Number.isNaN(parsed.getTime())) return new Date(DEFAULT_RUNNER_DOB)
-    return parsed
 }
 
 /** Vercel usually parses JSON bodies for us, but be defensive about strings. */

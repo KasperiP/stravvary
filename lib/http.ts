@@ -2,7 +2,7 @@
 // Serverless functions live and die by transient network blips and upstream
 // rate limits, so every outbound call goes through this.
 
-export interface FetchRetryOptions {
+interface FetchRetryOptions {
     /** Abort a single attempt after this many ms. */
     timeoutMs?: number
     /** How many times to retry after the first attempt. */

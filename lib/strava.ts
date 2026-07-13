@@ -25,8 +25,6 @@ export interface StravaActivity {
     elapsed_time?: number
     total_elevation_gain?: number
     average_speed?: number
-    max_speed?: number
-    has_heartrate?: boolean
     average_heartrate?: number
     max_heartrate?: number
     average_cadence?: number // for runs, steps/min per leg (≈ half of full cadence)
@@ -35,13 +33,9 @@ export interface StravaActivity {
     suffer_score?: number
     start_date?: string // ISO date string, UTC
     start_date_local?: string
-    // Location — present on the DetailedActivity from GET /activities/{id} (and
-    // start/end latlng on summaries too). Used to fetch weather for Finland runs.
+    // Present on the DetailedActivity from GET /activities/{id} and on
+    // summaries too. Used to fetch weather for Finland runs.
     start_latlng?: [number, number] // [lat, lng]
-    end_latlng?: [number, number]
-    location_city?: string | null
-    location_state?: string | null
-    location_country?: string | null
     // Intra-activity detail — present on the DetailedActivity returned by
     // GET /activities/{id}, so these come free with the fetch we already make.
     splits_metric?: StravaSplit[]
@@ -63,19 +57,15 @@ export interface StravaSplit {
 /** One lap — manual or auto (Strava `laps`). Exposes interval/rep execution. */
 export interface StravaLap {
     lap_index?: number
-    name?: string
     distance?: number
-    moving_time?: number
     average_speed?: number
     average_heartrate?: number
     average_cadence?: number
-    total_elevation_gain?: number
 }
 
 /** A best effort within a run (fastest 1k/5k/… — Strava `best_efforts`). */
 export interface StravaBestEffort {
     name?: string
-    distance?: number
     elapsed_time?: number
     pr_rank?: number | null // 1/2/3 for a top-3 all-time PR, else null
 }
@@ -94,9 +84,7 @@ export interface StravaSegmentEffort {
 
 /** One time-in-zone bucket from GET /activities/{id}/zones. */
 export interface HrZoneBucket {
-    min: number
-    max: number
-    time: number // seconds spent in [min, max)
+    time: number // seconds spent in the zone
 }
 
 /** One configured HR zone boundary from GET /athlete/zones. */
@@ -118,7 +106,6 @@ export interface StravaStreamSet {
     velocity_smooth?: number[] // m/s
     altitude?: number[] // metres
     grade_smooth?: number[] // percent
-    cadence?: number[] // per-leg, like average_cadence
     moving?: boolean[]
 }
 
@@ -336,7 +323,7 @@ export async function getActivityStreams(
     accessToken: string,
 ): Promise<StravaStreamSet | null> {
     const keys =
-        "time,distance,heartrate,velocity_smooth,altitude,grade_smooth,cadence,moving"
+        "time,distance,heartrate,velocity_smooth,altitude,grade_smooth,moving"
     const resp = await fetchWithRetry(
         `${API_BASE}/activities/${activityId}/streams?keys=${keys}&key_by_type=true`,
         { headers: { Authorization: `Bearer ${accessToken}` } },

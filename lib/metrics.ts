@@ -7,6 +7,7 @@
 // too sparse to say anything defensible — a null block simply never reaches
 // the prompt (dropNulls upstream), which beats a shaky number.
 
+import { round, sum } from "./num.js"
 import { isRunSport, type StravaActivity, type StravaSplit } from "./strava.js"
 
 /** Below this, a split is a trailing partial too short to trust for pacing. */
@@ -21,7 +22,7 @@ const FADE_PCT = 8
 const MIN_HR_COVERAGE = 0.8
 
 /** Conclusions about how the run's pace and HR developed, from per-km splits. */
-export interface PacingAnalysis {
+interface PacingAnalysis {
     /** negative = sped up, positive = slowed down, even = within ±1%. */
     split_type: "negative" | "even" | "positive"
     /** Second-half pace vs first half, % — positive means it slowed. */
@@ -258,17 +259,4 @@ function isAerobicRun(a: StravaActivity, hrMaxRef: number): boolean {
 /** EF in metres per heartbeat: (speed m/s × 60) ÷ avg HR. Callers pre-filter. */
 function ef(a: StravaActivity): number {
     return ((a.average_speed ?? 0) * 60) / (a.average_heartrate ?? 1)
-}
-
-// --- small helpers ---------------------------------------------------------
-
-function sum(values: number[]): number {
-    let total = 0
-    for (const v of values) total += v
-    return total
-}
-
-function round(n: number, decimals: number): number {
-    const factor = 10 ** decimals
-    return Math.round(n * factor) / factor
 }

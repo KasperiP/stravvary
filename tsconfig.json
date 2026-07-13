@@ -10,7 +10,6 @@
         "noUncheckedIndexedAccess": true,
         "noImplicitOverride": true,
         "noFallthroughCasesInSwitch": true,
-        "exactOptionalPropertyTypes": false,
 
         "verbatimModuleSyntax": true,
         "isolatedModules": true,

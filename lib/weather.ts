@@ -39,15 +39,12 @@ export interface WeatherWindow {
 
 /** The chosen (most notable) hour plus run-window context. */
 export interface WeatherSummary {
-    city?: string
-    time: string // ISO of the chosen hour
     temperatureC: number
     windMs: number
     windGustMs?: number
     humidityPct: number
     precipMm: number
     smartSymbol: number
-    isNight: boolean
     conditionFi: string
     emoji: string
     window: WeatherWindow
@@ -99,7 +96,7 @@ export async function getRunWeather(
     const chosen = mostNotable(hours)
     if (chosen == null) return null
 
-    return toSummary(chosen, hours, cityLabel(activity))
+    return toSummary(chosen, hours)
 }
 
 /**
@@ -207,26 +204,18 @@ function notabilityScore(h: HourRecord): number {
     return score
 }
 
-function toSummary(
-    chosen: HourRecord,
-    hours: HourRecord[],
-    city: string | undefined,
-): WeatherSummary {
-    const code = chosen.smartSymbol ?? 0
+function toSummary(chosen: HourRecord, hours: HourRecord[]): WeatherSummary {
     const applied = applyCondition(chosen)
     const summary: WeatherSummary = {
-        time: chosen.time,
         temperatureC: Math.round(chosen.temperatureC ?? 0),
         windMs: Math.round(chosen.windMs ?? 0),
         humidityPct: Math.round(chosen.humidityPct ?? 0),
         precipMm: chosen.precipMm ?? 0,
-        smartSymbol: code,
-        isNight: code >= 100,
+        smartSymbol: chosen.smartSymbol ?? 0,
         conditionFi: applied.fi,
         emoji: applied.emoji,
         window: buildWindow(hours),
     }
-    if (city) summary.city = city
     if (chosen.windGustMs != null)
         summary.windGustMs = Math.round(chosen.windGustMs)
     return summary
@@ -461,11 +450,6 @@ function inFinland(lat: number, lon: number): boolean {
         lon >= FINLAND_BBOX.minLon &&
         lon <= FINLAND_BBOX.maxLon
     )
-}
-
-function cityLabel(activity: StravaActivity): string | undefined {
-    const c = activity.location_city || activity.location_state
-    return c || undefined
 }
 
 /** FMI wants ISO 8601 UTC without milliseconds, e.g. 2026-07-06T04:00:00Z. */
