@@ -5,7 +5,9 @@
 
 import type { TrainingContext } from "./context.js"
 import { fetchWithRetry } from "./http.js"
+import { analyzePacing } from "./metrics.js"
 import type {
+    AthleteHrZone,
     HrZoneBucket,
     StravaActivity,
     StravaBestEffort,
@@ -13,6 +15,7 @@ import type {
     StravaSegmentEffort,
     StravaSplit,
 } from "./strava.js"
+import type { StreamMetrics } from "./streams.js"
 import type { WeatherSummary } from "./weather.js"
 
 // A reasoning-class model by default: it "thinks" before writing (sharper,
@@ -38,14 +41,6 @@ const MAX_COMPLETION_TOKENS = 4000
 /** Sports where pace (min/km) is the natural metric rather than km/h. */
 const FOOT_SPORTS = new Set(["Run", "TrailRun", "VirtualRun", "Walk", "Hike"])
 
-/** Sports we treat as "a run" — the only activities this app analyzes. */
-const RUN_SPORTS = new Set(["Run", "TrailRun", "VirtualRun"])
-
-/** True if the activity is a run (the app skips everything else). */
-export function isRunSport(sport?: string): boolean {
-    return sport != null && RUN_SPORTS.has(sport)
-}
-
 // Below both of these an activity has essentially no distance AND no duration —
 // a broken/aborted/test recording, not something worth analyzing. Both must be
 // tiny to trip the guard, so a legit 0 km / long-duration session (e.g. an
@@ -61,14 +56,18 @@ Periaate: valitse tästä harjoituksesta se pari asiaa, joka on aidosti kiinnost
 
 Näin kirjoitat:
 - Viittaa urheilijaan etunimellä ja taivuta se luontevasti suomeksi (esim. Kasperi → "Kasperin vauhti", "Kasperille"). Jos etunimeä ei ole, kirjoita neutraalisti ilman nimeä.
-- Puno muutama olennainen luku lauseisiin luontevasti. Älä laita numeroa joka väitteeseen — pari tarkkaa lukua sanoo enemmän kuin kymmenen.
-- Kerro juoksun luonne omin sanoin (rauhallinen peruslenkki, tempo, vetoja, intervalleja). Käytä tarvittaessa suomalaisia tehoaluetermejä PK1/PK2 (peruskestävyys), VK1/VK2 (vauhtikestävyys) ja MK (maksimikestävyys) kuvaamaan tehoa; suhteuta syke arvioon training_context.hr_max_reference (PK1 n. 65–75 %, PK2 75–82 %, VK1 82–88 %, VK2 88–92 %, MK 92–100 %). Käytä termejä luontevasti, älä luettele sykealueiden minuutteja alue alueelta.
+- Puno muutama olennainen luku lauseisiin luontevasti. Älä laita numeroa joka väitteeseen — pari tarkkaa lukua sanoo enemmän kuin kymmenen. Kirjoita vauhdit aina muodossa minuutit:sekunnit (esim. 4:56/km), kuten ne datassa ovat.
+- Kerro juoksun luonne omin sanoin (rauhallinen peruslenkki, tempo, vetoja, intervalleja). Käytä tarvittaessa suomalaisia tehoaluetermejä PK1/PK2 (peruskestävyys), VK1/VK2 (vauhtikestävyys) ja MK (maksimikestävyys) kuvaamaan tehoa; suhteuta syke arvioon training_context.hr_max_reference (PK1 n. 65–75 %, PK2 75–82 %, VK1 82–88 %, VK2 88–92 %, MK 92–100 %). Jos athlete_hr_zones on annettu, käytä tehoalueiden tulkintaan ensisijaisesti näitä urheilijan itse asettamia sykerajoja ja hr_max_reference-prosentteja vain varamenetelmänä. Huomaa ero: athlete_hr_zones on urheilijan sykealueiden rajat, heartrate_zones tämän harjoituksen minuutit kullakin alueella. Käytä termejä luontevasti, älä luettele sykealueiden minuutteja alue alueelta.
 - Kommentoi vauhdinjakoa vain, jos siinä on jotain kerrottavaa: kiihtyikö juoksu (negatiivinen splitti), hidastuiko se (positiivinen splitti) vai romahtiko vauhti jossain, ja liittyikö se sykkeeseen tai nousuun. Tasaisesta vauhdista riittää maininta yhdellä lauseella.
+- current_activity.pacing sisältää valmiiksi lasketut johtopäätökset vauhdinjaosta — luota niihin äläkä laske omia päätelmiä raakasplittien luvuista. split_type: negative = kiihtyvä, even = tasainen, positive = hidastuva; second_half_vs_first_pct on toisen puoliskon vauhti suhteessa ensimmäiseen (positiivinen = hidastui) ja fade tarkoittaa selvää hyytymistä viimeisellä neljänneksellä. decoupling_pct (tai hr_drift_pct) kertoo, kuinka monta prosenttia syke nousi vauhtiin nähden lenkin jälkipuoliskolla: alle 5 % on normaalia, 5–10 % lievää ja yli 10 % merkittävää — selvä nousu viittaa väsymykseen, nestevajeeseen tai kuumuuteen. Sano se luontevalla suomella (esim. "syke nousi loppua kohti, vaikka vauhti ei enää kiristynyt"), älä teknisillä käännöslainoilla kuten "ajautuminen" tai "decoupling". Vedoissa ja intervalleissa nämä eivät ole luotettavia — tulkitse silloin lap-dataa.
+- gap_min_per_km on vauhti, jota suoritus vastaisi tasamaalla, kun nousut ja laskut on huomioitu (grade-adjusted pace). Mäkisellä tai polkulenkillä arvioi tehoa sen perusteella raakavauhdin sijaan ja sano asia luontevasti (esim. "nousut huomioiden vauhti vastasi tasamaan 4:10/km"); mainitse raakavauhti ja tasamaavauhti yhdessä vain, jos ero on kiinnostava. fastest_1min_pace ja fastest_1min_at_min kertovat lenkin kovimman minuutin ja sen ajankohdan, surge_count merkittävien vauhdinnostojen määrän ja terminal_fade_pct loppuhidastuman — muista, että tehoharjoituksen loppuverryttely näkyy hidastumisena eikä se ole romahdus.
 - Jos mukana on vetoja/intervalleja (useita lyhyempiä kierroksia), tulkitse niiden toteutus: pysyikö vauhti ja syke tasaisena veto vedolta ja kevenikö loppua kohti. Yhtä koko lenkin mittaista kierrosta ei tarvitse käsitellä.
 - Nosta esiin hyvä osamatka-aika tai ennätys (best_efforts, pr_rank 1/2/3), jos sellainen syntyi.
-- segment_highlights sisältää vain erityiset segmenttisuoritukset: pr_rank 1/2/3 on urheilijan oma top-3-aika segmentillä (1 = oma ennätys) ja kom_rank 1–10 sijoitus segmentin kaikkien aikojen tuloslistalla (1 = reittiennätys/KOM — harvinainen ja maininnan arvoinen saavutus). Mainitse segmentti nimeltä ja aika. at_min kertoo, monennella minuutilla lenkkiä segmentti alkoi, ja avg_hr/max_hr segmentin sykkeen — voit yhdistää nämä vauhdinjakoon tai sykepiikkiin (esim. koko lenkin maksimisyke segmentin kohdalla). Jos erityisiä segmenttejä on useita, poimi paras äläkä luettele kaikkia. Jos segment_highlights puuttuu, älä mainitse segmenttejä lainkaan — tavallinen segmentin läpäisy ei ole mainitsemisen arvoinen.
+- segment_highlights sisältää vain erityiset segmenttisuoritukset: pr_rank 1/2/3 on urheilijan oma top-3-aika segmentillä (1 = oma ennätys) ja kom_rank 1–10 sijoitus segmentin kaikkien aikojen tuloslistalla (1 = reittiennätys/KOM — harvinainen ja maininnan arvoinen saavutus). Mainitse segmentti nimeltä ja aika, ja viittaa siihen sanalla "segmentti", jotta lukija tietää mistä on kyse (esim. "Pyynikin portaat ‑segmentillä uusi ennätys 2:05"). at_min kertoo, monennella minuutilla lenkkiä segmentti alkoi, ja avg_hr/max_hr segmentin sykkeen — voit yhdistää nämä vauhdinjakoon tai sykepiikkiin (esim. koko lenkin maksimisyke segmentin kohdalla). Jos erityisiä segmenttejä on useita, poimi paras äläkä luettele kaikkia. Jos segment_highlights puuttuu, älä mainitse segmenttejä lainkaan — tavallinen segmentin läpäisy ei ole mainitsemisen arvoinen.
 - Suhteuta lenkki viimeaikaiseen harjoitteluun sanallisesti: oliko tämä normaali, kovempi vai kevyempi kuin tavallisesti. Valitse yksi osuvin vertailu — älä lataa peräkkäin useaa prosenttilukua (vauhti, matka, aika) samaan tekstiin. Jos viikolla on paljon kovaa, huomauta rakentavasti palautumisesta; jos kuormitus nousee hallitusti, kannusta.
 - training_context-kentät: week_to_date = kuluva kalenteriviikko maanantaista alkaen ja month_to_date = kuluva kalenterikuukausi — molemmat sisältävät tämän harjoituksen, joten luvut ovat todelliset "tämän viikon" ja "tämän kuun" kokonaismäärät. rolling_28d = liukuva 28 vuorokauden jakso ennen tätä harjoitusta (ei sisällä sitä) — käytä sitä kuormitustason ja vertailun pohjana, äläkä kutsu sitä kuukaudeksi. Kun puhut viikosta tai kuukaudesta, käytä week_to_date/month_to_date-lukuja.
+- training_context.load kertoo kuormitussuhteen: acwr on viimeisen 7 vuorokauden kuorma jaettuna 28 vuorokauden keskimääräisellä viikkokuormalla. Noin 0,8–1,3 on kestävä taso; yli 1,3 kertoo nopeasti kasvaneesta kuormasta (kohonnut riski) ja alle 0,8 kevyestä jaksosta. Nosta tämä esiin vain, kun suhde on selvästi koholla tai matalalla ja se liittyy tämän harjoituksen tulkintaan.
+- training_context.efficiency vertaa tämän lenkin aerobista taloudellisuutta (EF eli vauhti suhteessa sykkeeseen) viimeaikaisten rauhallisten lenkkien tasoon. Positiivinen ef_vs_baseline_pct tarkoittaa, että sama vauhti syntyi pienemmällä sykkeellä — merkki kehittyvästä kunnosta. Muutokset ovat pieniä: yli ±3 % on maininnan arvoinen, mutta kuumuus tai raskas alusta voi selittää yksittäisen poikkeaman.
 - Mainitse sää (weather) vain, jos se selvästi vaikutti vauhtiin tai sykkeeseen — kova tuuli, kuumuus, pakkanen tai sade/liukkaus. Älä koskaan totea, että sää oli tavanomainen tai ettei se vaikuttanut; jätä se silloin kokonaan mainitsematta. Sama koskee muutakin dataa: älä kirjoita, että jokin (askeltiheys, syke, sykejakauma) oli normaali — jätä se silloin pois.
 
 Vältä näitä:
@@ -79,7 +78,7 @@ Vältä näitä:
 
 Käytä vain annettuja lukuja äläkä keksi mitään. Jos jokin tieto puuttuu, jätä se mainitsematta. Jos dataa on hyvin vähän tai se vaikuttaa epäuskottavalta (matka tai kesto lähes nolla), totea rehellisesti, ettei harjoituksesta ole juuri analysoitavaa.
 
-Pituus: 3–5 sujuvaa lausetta yhtenäisenä tekstinä, vähän lukuja. Palauta pelkkä analyysiteksti, ei mitään muuta.`
+Pituus: 3–6 sujuvaa lausetta yhtenäisenä tekstinä, vähän lukuja. Palauta pelkkä analyysiteksti, ei mitään muuta.`
 
 const USER_INSTRUCTION =
     "Analysoi seuraava harjoitus urheilijan viimeaikaisen harjoittelun valossa ja " +
@@ -156,32 +155,51 @@ export function degenerateActivityNote(
     )
 }
 
+/** Optional context for the summary — every field best-effort upstream. */
+export interface SummaryExtras {
+    athleteFirstName?: string
+    /** This activity's HR time-in-zone buckets (GET /activities/{id}/zones). */
+    timeInZones?: HrZoneBucket[] | null
+    /** The athlete's configured HR zone boundaries (GET /athlete/zones). */
+    athleteHrZones?: AthleteHrZone[] | null
+    weather?: WeatherSummary | null
+    /** Stream-derived conclusions (decoupling, GAP, surges) — see lib/streams.ts. */
+    streamMetrics?: StreamMetrics | null
+}
+
 /**
  * Assemble the JSON payload sent to the model: the athlete's name, this run's
- * stats (incl. per-km splits, laps, best efforts and segment highlights, and —
- * when available — HR time-in-zone), and the recent-training context. Pure; exported so the payload
- * can be inspected/tested without making an API call.
+ * stats (incl. per-km splits, laps, best efforts, segment highlights, HR
+ * time-in-zone and precomputed pacing conclusions), and the recent-training
+ * context. Pure; exported so the payload can be inspected/tested without
+ * making an API call.
  */
 export function buildAnalysisPayload(
     activity: StravaActivity,
     context: TrainingContext,
-    athleteFirstName?: string,
-    zones?: HrZoneBucket[] | null,
-    weather?: WeatherSummary | null,
+    extras: SummaryExtras = {},
 ): Record<string, unknown> {
     const currentActivity = activityStats(activity)
     // Real time-in-HR-zone, when the /zones call succeeded (best-effort upstream).
-    const zoneMinutes = buildZones(zones)
+    const zoneMinutes = buildZones(extras.timeInZones)
     if (zoneMinutes) currentActivity.heartrate_zones = zoneMinutes
+    // Precomputed pacing/effort conclusions so the model narrates instead of
+    // doing arithmetic on raw splits.
+    const pacing = buildPacing(activity.splits_metric, extras.streamMetrics)
+    if (pacing) currentActivity.pacing = pacing
 
     const payload: Record<string, unknown> = {
-        athlete_first_name: athleteFirstName ?? null,
+        athlete_first_name: extras.athleteFirstName ?? null,
         current_activity: currentActivity,
         training_context: context,
     }
+    // The athlete's own configured zone boundaries — more accurate for PK/VK/MK
+    // classification than the hr_max_reference percentage fallback.
+    const athleteZones = buildAthleteZones(extras.athleteHrZones)
+    if (athleteZones) payload.athlete_hr_zones = athleteZones
     // Conditions during the run (Finland only, best-effort upstream) so the coach
     // can attribute pace/HR to wind, heat, cold or rain when relevant.
-    if (weather) payload.weather = weatherPayload(weather)
+    if (extras.weather) payload.weather = weatherPayload(extras.weather)
     return payload
 }
 
@@ -208,21 +226,13 @@ function weatherPayload(w: WeatherSummary): Record<string, unknown> {
 export async function generateSummary(
     activity: StravaActivity,
     context: TrainingContext,
-    athleteFirstName?: string,
-    zones?: HrZoneBucket[] | null,
-    weather?: WeatherSummary | null,
+    extras: SummaryExtras = {},
 ): Promise<string> {
     const apiKey = process.env.OPENAI_API_KEY
     if (!apiKey)
         throw new Error("Missing required environment variable: OPENAI_API_KEY")
 
-    const payload = buildAnalysisPayload(
-        activity,
-        context,
-        athleteFirstName,
-        zones,
-        weather,
-    )
+    const payload = buildAnalysisPayload(activity, context, extras)
 
     const model = resolveModel()
     const reasoning = isReasoningModel(model)
@@ -427,6 +437,53 @@ function minutesIntoRun(
     const effortMs = Date.parse(effortStart)
     if (!Number.isFinite(effortMs) || effortMs < activityStartMs) return null
     return Math.round((effortMs - activityStartMs) / 60_000)
+}
+
+/**
+ * Precomputed pacing/effort conclusions → one compact block. Splits-based
+ * shape (split type, fade, HR drift) merged with stream-derived metrics
+ * (decoupling, GAP, surges). Precedence: when streams-based decoupling exists
+ * it supersedes the splits HR-drift proxy — the model never sees both.
+ */
+function buildPacing(
+    splits?: StravaSplit[],
+    sm?: StreamMetrics | null,
+): Record<string, unknown> | null {
+    const p = analyzePacing(splits)
+    const merged = dropNulls({
+        split_type: p?.split_type ?? null,
+        second_half_vs_first_pct: p?.second_half_vs_first_pct ?? null,
+        last_quarter_vs_rest_pct: p?.last_quarter_vs_rest_pct ?? null,
+        // Only ever surfaced as true — "no fade" is not worth a byte.
+        fade: p?.fade ? true : null,
+        decoupling_pct: sm?.decoupling_pct ?? null,
+        hr_drift_pct:
+            sm?.decoupling_pct == null ? (p?.hr_drift_pct ?? null) : null,
+        gap_min_per_km: sm?.gap_min_per_km ?? null,
+        gap_vs_pace_pct: sm?.gap_vs_pace_pct ?? null,
+        fastest_1min_pace: sm?.fastest_1min_pace ?? null,
+        fastest_1min_at_min: sm?.fastest_1min_at_min ?? null,
+        surge_count: sm?.surge_count ?? null,
+        terminal_fade_pct: sm?.terminal_fade_pct ?? null,
+    })
+    return Object.keys(merged).length > 0 ? merged : null
+}
+
+/**
+ * Configured HR zone boundaries → `{ zone, min_bpm, max_bpm }`. The top zone
+ * is open-ended (Strava marks it -1), so its max_bpm is omitted.
+ */
+function buildAthleteZones(
+    zones?: AthleteHrZone[] | null,
+): Array<Record<string, unknown>> | null {
+    if (!zones || zones.length === 0) return null
+    return zones.map((z, i) =>
+        dropNulls({
+            zone: i + 1,
+            min_bpm: z.min,
+            max_bpm: z.max > 0 ? z.max : null,
+        }),
+    )
 }
 
 /** HR time-in-zone buckets → `{ zone, minutes }` for zones with any time. */

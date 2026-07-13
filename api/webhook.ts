@@ -1,21 +1,22 @@
 import { waitUntil } from "@vercel/functions"
 import type { VercelRequest, VercelResponse } from "@vercel/node"
 import { buildTrainingContext } from "../lib/context.js"
-import {
-    degenerateActivityNote,
-    generateSummary,
-    isRunSport,
-} from "../lib/openai.js"
+import { degenerateActivityNote, generateSummary } from "../lib/openai.js"
 import {
     getAccessToken,
     getActivity,
+    getActivityStreams,
     getActivityZones,
     getAthlete,
+    getAthleteZones,
+    isRunSport,
     listAthleteActivities,
     type StravaActivity,
     StravaAuthError,
+    type StravaStreamSet,
     updateActivityDescription,
 } from "../lib/strava.js"
+import { analyzeStreams, type StreamMetrics } from "../lib/streams.js"
 import { notifyProcessingFailed, notifySummaryAdded } from "../lib/telegram.js"
 import { formatWeatherLine, getRunWeather } from "../lib/weather.js"
 
@@ -143,32 +144,49 @@ async function processActivity(
         body = degenerate
     } else {
         // Pull recent-training context (name + last ~5 weeks, covering the
-        // calendar week/month to date and a rolling 28-day baseline) and this
-        // run's HR time-in-zone so the summary can reason about patterns and
+        // calendar week/month to date and a rolling 28-day baseline), this
+        // run's HR time-in-zone, the athlete's configured zone boundaries and
+        // the raw streams so the summary can reason about patterns and
         // intensity, not just this one workout. All best-effort: if any call
         // fails we still generate a summary from whatever we have.
         const now = new Date()
         const after =
             Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400
-        const [athlete, recent, zones] = await Promise.all([
-            getAthlete(accessToken).catch((err: unknown) => {
-                console.warn("[webhook] Could not fetch athlete profile", err)
-                return null
-            }),
-            listAthleteActivities(accessToken, { after }).catch(
-                (err: unknown) => {
+        const [athlete, recent, zones, athleteHrZones, streams] =
+            await Promise.all([
+                getAthlete(accessToken).catch((err: unknown) => {
                     console.warn(
-                        "[webhook] Could not fetch recent activities",
+                        "[webhook] Could not fetch athlete profile",
                         err,
                     )
-                    return [] as StravaActivity[]
-                },
-            ),
-            getActivityZones(activityId, accessToken).catch((err: unknown) => {
-                console.warn("[webhook] Could not fetch HR zones", err)
-                return null
-            }),
-        ])
+                    return null
+                }),
+                listAthleteActivities(accessToken, { after }).catch(
+                    (err: unknown) => {
+                        console.warn(
+                            "[webhook] Could not fetch recent activities",
+                            err,
+                        )
+                        return [] as StravaActivity[]
+                    },
+                ),
+                getActivityZones(activityId, accessToken).catch(
+                    (err: unknown) => {
+                        console.warn("[webhook] Could not fetch HR zones", err)
+                        return null
+                    },
+                ),
+                getAthleteZones(accessToken).catch((err: unknown) => {
+                    console.warn("[webhook] Could not fetch athlete zones", err)
+                    return null
+                }),
+                getActivityStreams(activityId, accessToken).catch(
+                    (err: unknown) => {
+                        console.warn("[webhook] Could not fetch streams", err)
+                        return null
+                    },
+                ),
+            ])
 
         const context = buildTrainingContext(
             activity,
@@ -176,13 +194,13 @@ async function processActivity(
             now,
             resolveRunnerDob(),
         )
-        body = await generateSummary(
-            activity,
-            context,
-            athlete?.firstname,
-            zones,
+        body = await generateSummary(activity, context, {
+            athleteFirstName: athlete?.firstname,
+            timeInZones: zones,
+            athleteHrZones,
             weather,
-        )
+            streamMetrics: safeAnalyzeStreams(streams, activity),
+        })
         usedAi = true
     }
 
@@ -225,6 +243,24 @@ function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
     return credits.length
         ? `${MARKER} ${credits.join(" / ")}`
         : `${MARKER} Automaattinen merkintä`
+}
+
+/**
+ * Reduce streams to derived metrics without letting a bug in the pure math
+ * (untrusted, possibly odd-shaped arrays) take the whole summary down — a
+ * failure just means the pacing block ships without stream-based fields.
+ */
+function safeAnalyzeStreams(
+    streams: StravaStreamSet | null,
+    activity: StravaActivity,
+): StreamMetrics | null {
+    if (!streams) return null
+    try {
+        return analyzeStreams(streams, activity)
+    } catch (err) {
+        console.warn("[webhook] Stream analysis failed", err)
+        return null
+    }
 }
 
 /**

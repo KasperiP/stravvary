@@ -6,7 +6,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node"
 
 import { exchangeAuthCode } from "../lib/strava.js"
 
-const SCOPE = "activity:read_all,activity:write"
+const SCOPE = "activity:read_all,activity:write,profile:read_all"
 
 export default async function handler(
     req: VercelRequest,

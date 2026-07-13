@@ -5,6 +5,14 @@ import { fetchWithRetry } from "./http.js"
 const TOKEN_URL = "https://www.strava.com/oauth/token"
 const API_BASE = "https://www.strava.com/api/v3"
 
+/** Sports we treat as "a run" — the only activities this app analyzes. */
+const RUN_SPORTS = new Set(["Run", "TrailRun", "VirtualRun"])
+
+/** True if the activity is a run (the app skips everything else). */
+export function isRunSport(sport?: string): boolean {
+    return sport != null && RUN_SPORTS.has(sport)
+}
+
 /** The subset of the Strava activity object we actually read. */
 export interface StravaActivity {
     id: number
@@ -89,6 +97,29 @@ export interface HrZoneBucket {
     min: number
     max: number
     time: number // seconds spent in [min, max)
+}
+
+/** One configured HR zone boundary from GET /athlete/zones. */
+export interface AthleteHrZone {
+    min: number
+    max: number // the top zone is open-ended: Strava marks it with -1
+}
+
+/**
+ * Raw activity streams from GET /activities/{id}/streams, flattened to plain
+ * arrays (one entry per sample, all the same length as `time`). Strava may
+ * downsample long activities, so sample spacing is not guaranteed to be 1 s —
+ * consumers must integrate over `time`, never assume a fixed rate.
+ */
+export interface StravaStreamSet {
+    time?: number[] // seconds since activity start
+    distance?: number[] // metres, cumulative
+    heartrate?: number[]
+    velocity_smooth?: number[] // m/s
+    altitude?: number[] // metres
+    grade_smooth?: number[] // percent
+    cadence?: number[] // per-leg, like average_cadence
+    moving?: boolean[]
 }
 
 /** The subset of the Strava athlete profile we read (from GET /athlete). */
@@ -260,6 +291,71 @@ export async function getActivityZones(
     const hr = zones.find((z) => z.type === "heartrate")
     const buckets = hr?.distribution_buckets
     return buckets && buckets.length > 0 ? buckets : null
+}
+
+// In-instance cache for the configured zones; only successful fetches are
+// cached so a pre-re-auth 401 doesn't stick for the life of the instance.
+let cachedAthleteZones: AthleteHrZone[] | null = null
+
+/**
+ * Fetch the athlete's configured HR zone boundaries (GET /athlete/zones).
+ *
+ * Requires the `profile:read_all` scope — under a token authorized without it
+ * this returns null (401), which callers must treat as "unavailable". The last
+ * zone's `max` is open-ended (Strava sends -1). Cached in-instance on success,
+ * like the athlete profile: zone settings never change mid-deploy.
+ */
+export async function getAthleteZones(
+    accessToken: string,
+): Promise<AthleteHrZone[] | null> {
+    if (cachedAthleteZones) return cachedAthleteZones
+
+    const resp = await fetchWithRetry(`${API_BASE}/athlete/zones`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    if (!resp.ok) return null
+
+    const data = (await resp.json()) as {
+        heart_rate?: { zones?: AthleteHrZone[] }
+    }
+    const zones = data.heart_rate?.zones
+    if (!zones || zones.length === 0) return null
+    cachedAthleteZones = zones
+    return zones
+}
+
+/**
+ * Fetch the activity's raw data streams (GET /activities/{id}/streams).
+ *
+ * Best-effort: returns null on any non-OK response (manual and some treadmill
+ * activities have no streams and 404) or when the time stream is missing. The
+ * result is processed in memory only — it is never sent to the model.
+ */
+export async function getActivityStreams(
+    activityId: number,
+    accessToken: string,
+): Promise<StravaStreamSet | null> {
+    const keys =
+        "time,distance,heartrate,velocity_smooth,altitude,grade_smooth,cadence,moving"
+    const resp = await fetchWithRetry(
+        `${API_BASE}/activities/${activityId}/streams?keys=${keys}&key_by_type=true`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+    )
+    if (!resp.ok) return null
+
+    const raw = (await resp.json()) as Record<
+        string,
+        { data?: unknown[] } | undefined
+    >
+    const streams: StravaStreamSet = {}
+    for (const key of keys.split(",") as Array<keyof StravaStreamSet>) {
+        const data = raw[key]?.data
+        if (Array.isArray(data) && data.length > 0) {
+            streams[key] = data as never
+        }
+    }
+    if (!streams.time || streams.time.length === 0) return null
+    return streams
 }
 
 // In-instance athlete-profile cache. The name never changes mid-deploy, so we

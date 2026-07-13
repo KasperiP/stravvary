@@ -14,6 +14,12 @@
 // list returns the lighter SummaryActivity shape — HR, relative effort (suffer
 // score) and power are present only when they were actually recorded.
 
+import {
+    computeEfficiencyTrend,
+    computeLoadRatio,
+    type EfficiencyTrend,
+    type LoadRatio,
+} from "./metrics.js"
 import type { StravaActivity } from "./strava.js"
 
 const DAY_MS = 86_400_000
@@ -74,6 +80,10 @@ export interface TrainingContext {
     /** Trailing 28 days before this activity, EXCLUDING it — the baseline window. */
     rolling_28d: WindowStats
     comparison_same_sport_rolling_28d: SportComparison | null
+    /** Acute:chronic load ratio (7d vs 28d, incl. this activity); null when sparse. */
+    load: LoadRatio | null
+    /** This run's aerobic EF vs the recent easy-run baseline; null unless both qualify. */
+    efficiency: EfficiencyTrend | null
 }
 
 /** Build the training context for `current` given the athlete's `recent` list. */
@@ -97,6 +107,10 @@ export function buildTrainingContext(
     const weekStartMs = startOfWeekWallMs(anchorWallMs)
     const monthStartMs = startOfMonthWallMs(anchorWallMs)
     const rolling28 = past.filter((a) => inRange(a, anchorWallMs - 28 * DAY_MS))
+    const last7 = [
+        ...past.filter((a) => inRange(a, anchorWallMs - 7 * DAY_MS)),
+        current,
+    ]
     const weekActivities = [
         ...past.filter((a) => inRange(a, weekStartMs)),
         current,
@@ -135,6 +149,8 @@ export function buildTrainingContext(
         ),
         rolling_28d: computeWindow(rolling28, 28, hrMaxRef),
         comparison_same_sport_rolling_28d: buildComparison(current, rolling28),
+        load: computeLoadRatio(last7, [...rolling28, current]),
+        efficiency: computeEfficiencyTrend(current, rolling28, hrMaxRef),
     }
 }
 
