@@ -2,7 +2,7 @@
 
 # Strava AI Summary
 
-A tiny Vercel app (2 TypeScript serverless functions, no framework) that listens for new Strava **runs** via webhook and appends an AI-generated coaching analysis to the activity description using the OpenAI API. It is running-focused: other activity types (rides, swims, …) are ignored.
+A tiny Vercel app (3 TypeScript serverless functions, no framework) that listens for new Strava **runs** via webhook and appends an AI-generated coaching analysis to the activity description using the OpenAI API. It is running-focused: other activity types (rides, swims, …) are ignored.
 
 The summary is a short **Finnish** coaching-style analysis: it refers to the athlete by first name and reasons about the run using its **per-kilometre splits, laps, best efforts and heart-rate time-in-zone**, set against the current calendar week and month plus a rolling 28 days of training (pace vs. normal, weekly intensity load, recovery balance) — rather than describing the single activity in isolation.
 
@@ -20,6 +20,16 @@ Written in TypeScript (strict, NodeNext). Type-check locally with `pnpm install 
    - appends it to the description (marked with ⚙️ so it never double-processes)
 
 Only `create` events are processed — `update` events are ignored on purpose, otherwise editing the description would trigger an infinite loop.
+
+### Retrying a failed run
+
+If processing fails (e.g. a transient OpenAI error), nothing is written to Strava — and the run can be reprocessed manually:
+
+```
+GET https://your-app.vercel.app/api/retry?id=<activityId>&token=<STRAVA_VERIFY_TOKEN>
+```
+
+This re-runs the exact same pipeline and reports the outcome (`summary-added`, `already-summarized`, or `not-a-run`). It's safe to call repeatedly: the ⚙️ marker check makes an already-summarized activity a no-op, so a retry can never double-post. If Telegram notifications are configured, every failure message includes this link ready-made — one tap retries the run.
 
 ## Cost
 
@@ -61,7 +71,7 @@ Then in the Vercel dashboard (Project → Settings → Environment Variables) ad
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `STRAVA_CLIENT_ID`        | from step 1                                                                                                |
 | `STRAVA_CLIENT_SECRET`    | from step 1                                                                                                |
-| `STRAVA_VERIFY_TOKEN`     | any random string you invent                                                                               |
+| `STRAVA_VERIFY_TOKEN`     | any random string you invent — used for the webhook handshake and to authenticate `/api/retry`             |
 | `OPENAI_API_KEY`          | from https://platform.openai.com/api-keys                                                                  |
 | `OPENAI_MODEL`            | optional, defaults to `gpt-5.6-terra`                                                                      |
 | `OPENAI_REASONING_EFFORT` | optional; `none`/`low`/`medium`/`high`/`xhigh`, defaults to `high`                                         |
@@ -118,7 +128,7 @@ curl -X DELETE "https://www.strava.com/api/v3/push_subscriptions/SUB_ID?client_i
 
 Mostly yes — with one caveat worth understanding.
 
-**Access tokens** expire every 6 hours. That's a non-issue: every event refreshes the access token on demand from the long-lived refresh token (and caches it in-instance so warm invocations don't re-refresh). Outbound calls have timeouts and retry transient failures / rate limits with backoff.
+**Access tokens** expire every 6 hours. That's a non-issue: every event refreshes the access token on demand from the long-lived refresh token (and caches it in-instance so warm invocations don't re-refresh). Outbound calls have timeouts and retry transient failures / rate limits with backoff — including OpenAI's occasional spurious 401 "insufficient permissions" responses, which are treated as transient for the OpenAI call only.
 
 **The refresh token** is the thing that has to survive forever. In normal operation Strava keeps handing back the _same_ refresh token, so this runs indefinitely with zero maintenance. It stops working only if the refresh token is **invalidated**, which happens when:
 
@@ -139,7 +149,7 @@ The code is defensive about all three:
 
 - Strava allows **one webhook subscription per API app**, and it receives events for all athletes who authorized your app (for personal use, that's just you).
 - Background work uses `waitUntil` from `@vercel/functions`, so the webhook responds within Strava's 2-second limit while processing continues.
-- **Optional Telegram notifications:** set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (see `.env.example`) to also receive the added summary on success, and an error message on failure — both with the total processing time. It's best-effort with no new dependencies (`lib/telegram.ts`): unset the vars to disable it, and a Telegram hiccup never affects the Strava write. Failures include a distinct hint when Strava auth needs re-authorizing at `/api/auth`.
+- **Optional Telegram notifications:** set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (see `.env.example`) to also receive the added summary on success, and an error message on failure — both with the total processing time. It's best-effort with no new dependencies (`lib/telegram.ts`): unset the vars to disable it, and a Telegram hiccup never affects the Strava write. Failure messages carry a one-tap 🔁 retry link to `/api/retry`, plus a distinct hint when Strava auth needs re-authorizing at `/api/auth`.
 - The analysis classifies effort using the Finnish running zones **PK1/PK2** (peruskestävyys), **VK1/VK2** (vauhtikestävyys) and **MK** (maksimikestävyys), anchored to the athlete's configured Strava HR zones when available (`GET /athlete/zones`, needs `profile:read_all`), falling back to an estimated max HR — the higher of the measured recent peak and an age-based value (Tanaka, `208 − 0.7 × age`) derived from `RUNNER_DOB` (see `hr_max_reference` in `lib/context.ts`).
 - Beyond raw stats, the payload carries **precomputed conclusions** so the model never does arithmetic: pacing shape and HR drift from the per-km splits (`lib/metrics.ts`), an acute:chronic load ratio and an aerobic efficiency-factor trend from the 35-day history, plus stream-derived aerobic decoupling, grade-adjusted pace (Minetti) and surge/fade facts (`lib/streams.ts`). Streams are reduced in memory — the time series itself is never sent to the model.
 - To change the summary style/language, edit the prompt in `lib/openai.ts` (`SYSTEM_PROMPT` / `generateSummary`). The training-context aggregation (window sizes, intensity thresholds) lives in `lib/context.ts`.
