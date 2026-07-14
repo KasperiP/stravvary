@@ -4,7 +4,7 @@
 // by the athlete's recent training context (see lib/context.ts).
 
 import type { TrainingContext } from './context.js';
-import { fetchWithRetry } from './http.js';
+import { DEFAULT_RETRY_ON, fetchWithRetry } from './http.js';
 import { analyzePacing } from './metrics.js';
 import { paceMinPerKm, round } from './num.js';
 import type {
@@ -275,8 +275,15 @@ export async function generateSummary(
       },
       body: JSON.stringify(requestBody),
     },
-    // Reasoning models think before answering, so allow more time; retry overloads.
-    { timeoutMs: reasoning ? 60_000 : 30_000, retries: 2 },
+    {
+      // Reasoning models think before answering, so allow more time.
+      timeoutMs: reasoning ? 60_000 : 30_000,
+      retries: 2,
+      // OpenAI's auth layer intermittently rejects valid keys with
+      // 401 "insufficient permissions"; the same request succeeds on retry,
+      // so treat 401 as transient here (unlike other upstreams).
+      retryOn: [...DEFAULT_RETRY_ON, 401],
+    },
   );
 
   if (!resp.ok) {

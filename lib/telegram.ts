@@ -42,19 +42,24 @@ export async function notifyProcessingFailed(params: {
   error: unknown;
   isAuthError: boolean;
   elapsedMs: number;
+  /** One-tap /api/retry link to reprocess this activity (omitted when unavailable). */
+  retryUrl?: string | null;
 }): Promise<void> {
-  const { activityId, error, isAuthError, elapsedMs } = params;
+  const { activityId, error, isAuthError, elapsedMs, retryUrl } = params;
   const detail = errorDetail(error);
   const errLine = `<code>${escapeHtml(clamp(detail))}</code>`;
   const timeLine = `⏱️ Käsittelyaika: ${formatDuration(elapsedMs)}`;
+  const retryLine = retryUrl
+    ? `\n🔁 <a href="${escapeHtml(retryUrl)}">Yritä uudelleen</a>`
+    : '';
 
   const text = isAuthError
     ? `🔑 <b>Strava-tunnistautuminen vanhentunut</b>\n` +
       `Aktiviteettia ${activityId} ei käsitelty. Uudelleenvaltuuta osoitteessa /api/auth.\n` +
-      `${errLine}\n\n${timeLine}`
+      `${errLine}${retryLine}\n\n${timeLine}`
     : `❌ <b>Yhteenvedon lisääminen epäonnistui</b> · ` +
       `<a href="${activityUrl(activityId)}">aktiviteetti ${activityId}</a>\n` +
-      `${errLine}\n\n${timeLine}`;
+      `${errLine}${retryLine}\n\n${timeLine}`;
   await sendMessage(text);
 }
 
