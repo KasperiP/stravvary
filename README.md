@@ -6,6 +6,11 @@ A tiny Vercel app (3 TypeScript serverless functions, no framework) that listens
 
 The summary is a short **Finnish** coaching-style analysis: it refers to the athlete by first name and reasons about the run using its **per-kilometre splits, laps, best efforts and heart-rate time-in-zone**, set against the current calendar week and month plus a rolling 28 days of training (pace vs. normal, weekly intensity load, recovery balance) — rather than describing the single activity in isolation.
 
+An example, as it appears in the activity description:
+
+<img src="./.github/summary_example.png" alt="Example of a generated Finnish coaching summary appended to a Strava activity description">
+
+
 Written in TypeScript (strict, NodeNext). Type-check locally with `pnpm install && pnpm typecheck`; Vercel compiles the functions on deploy.
 
 ## How it works
