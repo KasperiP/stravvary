@@ -32,3 +32,30 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+  fallow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Full history so changed-since and churn analysis can resolve refs
+          fetch-depth: 0
+
+      # Whole-repo dead code and duplication checks — both are at zero; keep them there
+      - uses: fallow-rs/fallow@v3
+        with:
+          command: dead-code
+          auto-changed-since: false
+
+      - uses: fallow-rs/fallow@v3
+        with:
+          command: dupes
+          auto-changed-since: false
+
+      # Gate complexity and other findings introduced by the PR itself;
+      # the pre-existing complexity backlog does not fail CI
+      - if: github.event_name == 'pull_request'
+        uses: fallow-rs/fallow@v3
+        with:
+          command: audit
+          gate: new-only

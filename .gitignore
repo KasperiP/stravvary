@@ -45,3 +45,6 @@ Thumbs.db
 
 # Local summary previews (scripts/preview.ts output)
 previews/
+# Fallow cache and CI output
+.fallow/
+fallow-results.sarif
