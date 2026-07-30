@@ -63,6 +63,43 @@ describe('buildTrainingContext load/efficiency wiring', () => {
     assert.ok(Math.abs(ctx.efficiency.ef_vs_baseline_pct - 1.3) < 0.1);
   });
 
+  it('does not count an easy run with a single HR spike as hard', () => {
+    // hr_max_reference 190; an easy run whose max touches 175 (92%) but whose
+    // average stays at easy-run level (72%) is not a hard session.
+    const current = run(1, '2026-07-08T10:00:00Z', {
+      average_heartrate: 137,
+      max_heartrate: 175,
+    });
+    const recent = [
+      run(2, '2026-07-07T10:00:00Z', {
+        average_heartrate: 140,
+        max_heartrate: 190,
+      }),
+    ];
+    const ctx = buildTrainingContext(current, recent, NOW, null);
+    assert.equal(ctx.hr_max_reference, 190);
+    assert.equal(ctx.current_is_high_intensity, false);
+    assert.equal(ctx.week_to_date.high_intensity_sessions, 0);
+  });
+
+  it('counts sustained and interval sessions as hard', () => {
+    // Sustained: average 165 = 87% of the 190 reference.
+    const current = run(1, '2026-07-08T10:00:00Z', {
+      average_heartrate: 165,
+      max_heartrate: 178,
+    });
+    // Intervals: near-max peak (190) with the average still well above easy (81%).
+    const recent = [
+      run(2, '2026-07-07T10:00:00Z', {
+        average_heartrate: 154,
+        max_heartrate: 190,
+      }),
+    ];
+    const ctx = buildTrainingContext(current, recent, NOW, null);
+    assert.equal(ctx.current_is_high_intensity, true);
+    assert.equal(ctx.week_to_date.high_intensity_sessions, 2);
+  });
+
   it('returns null blocks when history is too sparse', () => {
     const current = run(1, '2026-07-08T10:00:00Z', { suffer_score: 100 });
     const ctx = buildTrainingContext(current, [], NOW, null);

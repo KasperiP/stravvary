@@ -26,6 +26,12 @@ import type { StravaActivity } from './strava.js';
 const DAY_MS = 86_400_000;
 /** Relative-effort threshold used to classify intensity when HR is unavailable. */
 const HIGH_SUFFER_SCORE = 100;
+/** Average HR at this share of max ⇒ the session was hard throughout. */
+const HARD_AVG_HR_SHARE = 0.85;
+/** Peak HR share that can mark a hard session — see `isHighIntensity`. */
+const HARD_PEAK_HR_SHARE = 0.95;
+/** A peak only counts when the average reached this share too (not an easy run). */
+const HARD_PEAK_MIN_AVG_SHARE = 0.78;
 
 export interface WindowStats {
   /** Rolling windows: fixed length. Calendar windows: elapsed days so far (1-based). */
@@ -200,17 +206,27 @@ function computeWindow(
 }
 
 /**
- * Classify a session as hard. Prefer HR relative to the athlete's own estimated
- * max (max ≥ 90% or average ≥ 85%); fall back to relative effort when HR is
- * missing; otherwise treat it as not-hard (unknown).
+ * Classify a session as hard. What makes a session hard is *sustained* effort,
+ * so average HR is the primary signal; a peak alone is not enough, because an
+ * easy run with one hill, a closing surge or a strap artifact touches a high
+ * max without ever being a hard session. A peak therefore only counts when the
+ * session average is elevated too (the interval-session shape: near-max reps
+ * with jogged recoveries pulling the average down, but not to easy-run level).
+ * Falls back to relative effort when HR is missing; unknown → not hard.
  */
 function isHighIntensity(a: StravaActivity, hrMax: number | null): boolean {
   if (hrMax != null && hrMax > 0) {
-    if (a.max_heartrate != null && a.max_heartrate >= 0.9 * hrMax) return true;
-    if (a.average_heartrate != null && a.average_heartrate >= 0.85 * hrMax)
+    const avg = a.average_heartrate ?? null;
+    const max = a.max_heartrate ?? null;
+    if (avg != null && avg >= HARD_AVG_HR_SHARE * hrMax) return true;
+    if (
+      max != null &&
+      max >= HARD_PEAK_HR_SHARE * hrMax &&
+      (avg == null || avg >= HARD_PEAK_MIN_AVG_SHARE * hrMax)
+    )
       return true;
     // Has HR data but below the thresholds → genuinely not hard.
-    if (a.max_heartrate != null || a.average_heartrate != null) return false;
+    if (avg != null || max != null) return false;
   }
   if (a.suffer_score != null) return a.suffer_score >= HIGH_SUFFER_SCORE;
   return false;
