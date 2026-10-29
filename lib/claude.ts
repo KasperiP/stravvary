@@ -4,6 +4,10 @@
 // by the athlete's recent training context (see lib/context.ts).
 
 import Anthropic from '@anthropic-ai/sdk';
+import type {
+  BetaMessageParam,
+  BetaToolUnion,
+} from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 
 import type { TrainingContext } from './context.js';
 import { analyzePacing, reportableDrift } from './metrics.js';
@@ -55,6 +59,47 @@ function resolveEffort(): Effort {
  */
 const MAX_TOKENS = 16_000;
 
+/** Request timeout; longer when the model may run web searches. */
+const TIMEOUT_MS = 60_000;
+const TIMEOUT_WITH_SEARCH_MS = 180_000;
+/** Web searches per summary, and server-tool continuations after pause_turn. */
+const MAX_WEB_SEARCHES = 3;
+const MAX_CONTINUATIONS = 3;
+
+/**
+ * The server-side web search tool, offered only when the run looks like a
+ * race (see `detectRaceCandidate`): the model may then look the event up for
+ * course and context. Location bias keeps results Finnish.
+ */
+const WEB_SEARCH_TOOL: BetaToolUnion = {
+  type: 'web_search_20260209',
+  name: 'web_search',
+  max_uses: MAX_WEB_SEARCHES,
+  user_location: {
+    type: 'approximate',
+    country: 'FI',
+    timezone: 'Europe/Helsinki',
+  },
+};
+
+// --- race detection ----------------------------------------------------------
+
+/** Standard race distances (m) and the GPS overshoot tolerance around them. */
+const RACE_DISTANCES: ReadonlyArray<[string, number]> = [
+  ['5 km', 5000],
+  ['10 km', 10_000],
+  ['half marathon', 21_097.5],
+  ['marathon', 42_195],
+];
+const RACE_DISTANCE_TOLERANCE = 0.03;
+/** Beyond a marathon, or on the move this long, the run is an ultra. */
+const ULTRA_MIN_DISTANCE_M = 45_000;
+const ULTRA_MIN_MOVING_S = 5 * 3600;
+/** Relative effort this many times the recent per-session average = a spike. */
+const RACE_EFFORT_SPIKE = 2;
+/** PR count (best_efforts with pr_rank ≤ 3) that suggests an all-out effort. */
+const RACE_MIN_PRS = 3;
+
 /** Sports where pace (min/km) is the natural metric rather than km/h. */
 const FOOT_SPORTS = new Set(['Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike']);
 
@@ -80,11 +125,16 @@ NÄIN KIRJOITAT
 - Luvut: enintään neljä lukua koko tekstissä ja enintään yksi prosenttiluku. Valitse ne luvut, jotka kantavat valitsemasi kulman, ja kerro muu sanoin. Suosi vauhtieroja sekunteina kilometrillä ("12 s/km nopeammin"), sykkeitä lyönteinä ja sijoituksia ("pisin lenkki kahteen kuukauteen") prosenttien sijaan. Vauhdit aina muodossa minuutit:sekunnit (esim. 4:56/km).
 - Aloitus: älä aloita joka kerta samalla kaavalla ("Kasperin 12 kilometrin lenkki oli hallittu PK2-painotteinen…"). Aloitus voi lähteä havainnosta, vertailusta edelliseen samaan reittiin, päivän olosuhteista, viikon kokonaisuudesta tai yhdestä faktasta. Nämä ovat esimerkkejä tyylilajeista, eivät sanamuotoja toistettavaksi.
 - previous_summaries sisältää edellisten lenkkien analyysit. Älä toista niiden aloitusrakennetta, pääkulmaa tai luonteenomaisia ilmauksia. Viittaus aiempaan lenkkiin ("kuten tiistaina") on toivottavaa, kun data tukee sitä.
-- athlete_note on urheilijan oma merkintä lenkistä. Käytä sitä kontekstina (seura, väsymys, kokeilu, tavoite), älä toista sitä sellaisenaan. Oletusnimet kuten "Evening Run" eivät kerro mitään.
+- current_activity.name on kellon oletusnimi (esim. "Evening Run"), koska analyysi syntyy ennen kuin urheilija ehtii nimetä lenkin — älä päättele siitä mitään.
 - Kerro juoksun luonne omin sanoin (rauhallinen peruslenkki, kiihtyvä lenkki, tempo, vetoja, intervalleja). Käytä tarvittaessa tehoaluetermejä PK1/PK2 (peruskestävyys), VK1/VK2 (vauhtikestävyys) ja MK (maksimikestävyys). Jos athlete_hr_zones on annettu, tulkitse tehoalueet ensisijaisesti näiden urheilijan omien sykerajojen mukaan; muuten suhteuta syke hr_max_reference-arvoon (PK1 n. 65–75 %, PK2 75–82 %, VK1 82–88 %, VK2 88–92 %, MK 92–100 %). Älä luettele sykealueiden minuutteja alue alueelta.
 - Suhteuta lenkki viimeaikaiseen harjoitteluun sanallisesti ja valitse yksi osuvin vertailu — älä lado peräkkäin useaa vertailulukua.
 - Mainitse sää vain, jos se selvästi vaikutti (kova tuuli, kuumuus, pakkanen, sade/liukkaus). Älä koskaan totea, että sää tai mikään muu oli tavanomainen tai ettei se vaikuttanut.
 - Kirjoita vain siitä, mitä tässä harjoituksessa tapahtui. Älä ohjeista, suosittele tai ennakoi seuraavia harjoituksia — et myöskään sivulauseessa ("…, kun seuraavat päivät pidetään kevyinä") tai lopetuksessa ("palautumiselle kannattaa antaa aikaa"). Kertyneestä kuormasta saa todeta faktan johtamatta siitä ohjetta. Ainoa poikkeus: jos training_context.load.classification on "high", palautumisen voi mainita yhdellä lyhyellä lauseella.
+
+KILPAILUT
+- Jos race_candidate on mukana, lenkki saattaa olla kilpailu, ja käytössäsi on web_search-työkalu. Tee enintään kolme hakua, joilla selvität tapahtuman: hae kaupungin, päivämäärän (start_date_local) ja matkan yhdistelmällä. Ultramatkoilla (standard_distance "ultra") tapahtuma voi olla myös aikakilpailu (6 h, 12 h, 24 h) tai polkuultra, jolloin matka ei ole pyöreä — hae silloin paikkakunnalla, päivällä ja sanoilla ultra/trail/tuntijuoksu. Hyväksy löydös vain, jos päivämäärä, paikkakunta ja matka täsmäävät; muuten jätä haku huomiotta ja kirjoita lenkistä kuten tavallisesta harjoituksesta.
+- Kun tapahtuma varmistuu, kirjoita juoksu kilpailuna: mainitse tapahtuma nimeltä ja käytä reitistä tietämääsi (mäkinen, tasainen, kierroksia, maasto) vauhdin ja sykkeen tulkintaan. Virallista aikaa tai sijoitusta saa käyttää vain, jos tuloslista nimeää urheilijan (athlete_first_name) ja tulos on uskottava kellon ajan rinnalla; muuten älä arvaa sijoitusta.
+- Älä kerro, että teit hakuja, äläkä luettele lähteitä. Jos race_candidate puuttuu, älä hae mitään.
 
 KENTTIEN MERKITYS
 - current_activity.pacing: valmiiksi lasketut johtopäätökset — luota niihin äläkä laske omia raakaspliteistä. split_type: negative = kiihtyvä, even = tasainen, positive = hidastuva. second_half_delta_s_per_km ja last_quarter_delta_s_per_km ovat vauhtieroja sekunteina kilometrillä (negatiivinen = nopeammin) ja mukana vain, kun ero on tuntuva. fade = selvä hyytyminen viimeisellä neljänneksellä. decoupling_pct (tai hr_drift_pct) kertoo, paljonko syke nousi vauhtiin nähden jälkipuoliskolla, ja on mukana vain kun se on vähintään 5 % (5–10 lievä, yli 10 merkittävä: väsymys, nestevaje tai kuumuus). Sano se luontevasti ("syke nousi loppua kohti, vaikka vauhti ei kiristynyt"), ei käännöslainoilla kuten "ajautuminen". gap_min_per_km on nousut ja laskut huomioiva tasamaavauhti; mäkisellä lenkillä arvioi tehoa sen perusteella. fastest_1min_pace ja fastest_1min_at_min ovat lenkin kovin minuutti ja sen ajankohta, surge_count merkittävien vauhdinnostojen määrä, terminal_fade_pct loppuhidastuma — tehoharjoituksen loppuverryttely näkyy hidastumisena eikä ole romahdus.
@@ -100,6 +150,7 @@ KENTTIEN MERKITYS
 - training_context.efficiency vertaa aerobista taloudellisuutta (vauhti suhteessa sykkeeseen) viime viikkojen rauhallisiin lenkkeihin ja on mukana vain, kun ero on vähintään 5 %. rank_among_recent = sijoitus näiden joukossa (1 = paras). Yksittäisen lenkin arvoa sotkevat loppukiri, mäet, tuuli ja lämpö — mainitse maltilla ja mieluummin sijoituksena kuin prosenttina.
 - training_context.milestones: longest_run_since_days / fastest_10k_plus_since_days = päiviä edellisestä pidemmästä/nopeammasta (vähintään 10 km) lenkistä; biggest_week_since_weeks = kuluva viikko on jo nyt suurempi kuin näin monta edellistä. Arvo, joka on yhtä suuri kuin history_days, tarkoittaa "vähintään" — pidemmälle historia ei ulotu.
 - weather = olosuhteet lenkin aikana.
+- race_candidate = koodin päättelemät vihjeet siitä, että kyse voi olla kilpailusta (standard_distance, signals). Vihje ei ole varmuus.
 
 VÄLTÄ
 - kaikkien kilometrisplittien tai sykealueiden minuuttien luettelointi
@@ -116,6 +167,87 @@ Palauta pelkkä analyysiteksti yhtenäisenä kappaleena, ei mitään muuta.`;
 const USER_INSTRUCTION =
   'Analysoi seuraava harjoitus urheilijan viimeaikaisen harjoittelun valossa ja ' +
   'kirjoita Strava-kuvaukseen sopiva suomenkielinen analyysi. Tiedot (JSON):';
+
+/** Why a run might be a race: shown to the model, which decides whether to search. */
+export interface RaceCandidate {
+  /** The standard distance this run matches, when it matches one. */
+  standard_distance?: string;
+  /** Human-readable signals, in the order they were found. */
+  signals: string[];
+}
+
+/**
+ * Heuristic race detector. Strava's own race flag (`workout_type`), the
+ * activity name and the description are all written by the athlete after
+ * upload, so at summary time they are empty or watch defaults; these signals
+ * are what a fresh `create` actually carries. A candidate only unlocks the
+ * web search tool — the model still decides whether the event is real.
+ */
+export function detectRaceCandidate(
+  activity: StravaActivity,
+  context: TrainingContext,
+): RaceCandidate | null {
+  const signals: string[] = [];
+  let standard: string | undefined;
+
+  const dist = activity.distance ?? 0;
+  const moving = activity.moving_time ?? 0;
+  if (dist >= ULTRA_MIN_DISTANCE_M || moving >= ULTRA_MIN_MOVING_S) {
+    standard = 'ultra';
+    signals.push(
+      dist >= ULTRA_MIN_DISTANCE_M
+        ? 'ultra distance (beyond a marathon)'
+        : 'ultra duration (5 h or more moving)',
+    );
+  } else {
+    for (const [label, metres] of RACE_DISTANCES) {
+      if (dist >= metres && dist <= metres * (1 + RACE_DISTANCE_TOLERANCE)) {
+        standard = label;
+        signals.push(`distance matches ${label}`);
+        break;
+      }
+    }
+  }
+
+  const start = activity.start_date_local;
+  if (start) {
+    const d = new Date(start);
+    const minute = d.getUTCMinutes();
+    if (minute <= 1 || minute >= 59 || (minute >= 29 && minute <= 31))
+      signals.push('started on the hour or half hour');
+    const day = d.getUTCDay();
+    const hour = d.getUTCHours();
+    if ((day === 0 || day === 6) && hour >= 8 && hour <= 14)
+      signals.push('weekend daytime start');
+  }
+
+  if (context.current_is_high_intensity) signals.push('hard effort');
+
+  const prs = (activity.best_efforts ?? []).filter(
+    (e) => e.pr_rank != null && e.pr_rank <= 3,
+  ).length;
+  if (prs >= RACE_MIN_PRS) signals.push(`${prs} best-effort PRs`);
+
+  const base = context.rolling_28d;
+  if (
+    activity.suffer_score != null &&
+    base.total_relative_effort != null &&
+    base.activity_count > 0 &&
+    activity.suffer_score >=
+      RACE_EFFORT_SPIKE * (base.total_relative_effort / base.activity_count)
+  )
+    signals.push('relative effort far above recent sessions');
+
+  // An ultra is rare enough to always be worth a look; otherwise a standard
+  // distance needs an all-out effort behind it, or several weak signals.
+  const likely =
+    standard === 'ultra' ||
+    (standard != null &&
+      (context.current_is_high_intensity || prs >= RACE_MIN_PRS)) ||
+    signals.length >= 3;
+  if (!likely) return null;
+  return standard ? { standard_distance: standard, signals } : { signals };
+}
 
 /** Compact, non-null stat block for the activity being summarized. */
 function activityStats(activity: StravaActivity): Record<string, unknown> {
@@ -194,8 +326,6 @@ export interface SummaryExtras {
   weather?: WeatherSummary | null;
   /** Stream-derived conclusions (decoupling, GAP, surges) — see lib/streams.ts. */
   streamMetrics?: StreamMetrics | null;
-  /** What the athlete wrote in the description themselves (never our block). */
-  athleteNote?: string;
   /** The AI analyses of the previous few runs, newest first. */
   previousSummaries?: PreviousSummary[];
 }
@@ -232,7 +362,8 @@ export function buildAnalysisPayload(
     current_activity: currentActivity,
     training_context: context,
   };
-  if (extras.athleteNote) payload.athlete_note = extras.athleteNote;
+  const race = detectRaceCandidate(activity, context);
+  if (race) payload.race_candidate = race;
   if (extras.previousSummaries && extras.previousSummaries.length > 0)
     payload.previous_summaries = extras.previousSummaries;
   // The athlete's own configured zone boundaries — more accurate for PK/VK/MK
@@ -279,7 +410,17 @@ export async function generateSummary(
 
   // Retries (429/5xx/529, honouring Retry-After) and the timeout are handled
   // by the SDK. The model thinks before answering, so allow a generous timeout.
-  const client = new Anthropic({ timeout: 60_000, maxRetries: 2 });
+  const hasRace = 'race_candidate' in payload;
+  const client = new Anthropic({
+    timeout: hasRace ? TIMEOUT_WITH_SEARCH_MS : TIMEOUT_MS,
+    maxRetries: 2,
+  });
+  const messages: BetaMessageParam[] = [
+    {
+      role: 'user',
+      content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
+    },
+  ];
 
   // Thinking is always on for Opus 5.5 (no `thinking` / `temperature` params);
   // depth is controlled via output_config.effort. `fallbacks: 'default'` lets
@@ -287,26 +428,37 @@ export async function generateSummary(
   // declines — practically never for a training summary, but free to enable.
   // The system prompt is identical on every call, so cache it: the per-run
   // payload is the only thing that varies.
-  const response = await client.beta.messages.create({
-    model: resolveModel(),
-    max_tokens: MAX_TOKENS,
-    system: [
-      {
-        type: 'text',
-        text: SYSTEM_PROMPT,
-        cache_control: { type: 'ephemeral' },
-      },
-    ],
-    output_config: { effort: resolveEffort() },
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    messages: [
-      {
-        role: 'user',
-        content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
-      },
-    ],
-  });
+  //
+  // With the web search tool on, the server runs its own tool loop and may
+  // stop with `pause_turn` before it is done; resending the conversation as-is
+  // lets it continue (a few times at most).
+  const request = () =>
+    client.beta.messages.create({
+      model: resolveModel(),
+      max_tokens: MAX_TOKENS,
+      system: [
+        {
+          type: 'text',
+          text: SYSTEM_PROMPT,
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+      output_config: { effort: resolveEffort() },
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      ...(hasRace && { tools: [WEB_SEARCH_TOOL] }),
+      messages,
+    });
+
+  let response = await request();
+  for (
+    let i = 0;
+    response.stop_reason === 'pause_turn' && i < MAX_CONTINUATIONS;
+    i++
+  ) {
+    messages.push({ role: 'assistant', content: response.content });
+    response = await request();
+  }
 
   if (response.stop_reason === 'refusal') {
     throw new Error(
@@ -315,6 +467,9 @@ export async function generateSummary(
   }
   if (response.stop_reason === 'max_tokens') {
     throw new Error('Claude hit max_tokens before finishing the summary');
+  }
+  if (response.stop_reason === 'pause_turn') {
+    throw new Error('Claude did not finish its web searches in time');
   }
 
   const text = response.content

@@ -118,7 +118,6 @@ export async function gatherSummaryInputs(
       athleteHrZones,
       weather: options.weather ?? null,
       streamMetrics: safeAnalyzeStreams(streams, activity, onWarn),
-      athleteNote: athleteNote(activity.description),
       previousSummaries,
     },
     recentCount: recent.length,
@@ -202,30 +201,21 @@ async function fetchPreviousSummaries(
 }
 
 /**
- * Split a description into the athlete's own paragraphs and our block. The
- * block is `[weather line?] [body] [⚙️ finisher]`, always at the end. On a
- * fresh `create` there is no block; preview/retry of an old activity has one.
+ * Pull the analysis paragraph out of a description we summarized earlier. Our
+ * block is `[weather line?] [body] [⚙️ finisher]`, always at the end, after
+ * whatever the athlete has written above it since.
  */
-function splitDescription(description: string | null | undefined): {
-  note: string[];
-  weather: string | null;
-  body: string | null;
-} {
+function splitDescription(
+  description: string | null | undefined,
+): string | null {
   const paragraphs = (description ?? '')
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean);
   const markerIdx = paragraphs.findIndex((p) => p.startsWith(MARKER));
-  if (markerIdx < 0) return { note: paragraphs, weather: null, body: null };
-
-  const body = markerIdx >= 1 ? (paragraphs[markerIdx - 1] ?? null) : null;
-  const weatherIdx = markerIdx - 2;
-  const weather =
-    weatherIdx >= 0 && isWeatherLine(paragraphs[weatherIdx] ?? '')
-      ? (paragraphs[weatherIdx] ?? null)
-      : null;
-  const noteEnd = weather != null ? weatherIdx : Math.max(markerIdx - 1, 0);
-  return { note: paragraphs.slice(0, noteEnd), weather, body };
+  if (markerIdx < 1) return null;
+  const body = paragraphs[markerIdx - 1] ?? null;
+  return body != null && !isWeatherLine(body) ? body : null;
 }
 
 /** The one-row weather line always carries a temperature in °C. */
@@ -237,17 +227,7 @@ function isWeatherLine(paragraph: string): boolean {
 export function extractSummaryBody(
   description: string | null | undefined,
 ): string | null {
-  const { body } = splitDescription(description);
-  return body;
-}
-
-/** What the athlete wrote themselves (never our block), or undefined. */
-export function athleteNote(
-  description: string | null | undefined,
-): string | undefined {
-  const { note } = splitDescription(description);
-  const text = note.join('\n\n').trim();
-  return text ? text : undefined;
+  return splitDescription(description);
 }
 
 /**

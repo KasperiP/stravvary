@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { buildTrainingContext } from '../lib/context.js';
-import { buildAnalysisPayload } from '../lib/claude.js';
+import { buildAnalysisPayload, detectRaceCandidate } from '../lib/claude.js';
 import type { StravaActivity, StravaSplit } from '../lib/strava.js';
 import type { StreamMetrics } from '../lib/streams.js';
 
@@ -104,18 +104,15 @@ describe('buildAnalysisPayload', () => {
     assert.equal((manualCurrent.laps as unknown[]).length, 6);
   });
 
-  it('passes the athlete note and previous summaries through', () => {
+  it('passes previous summaries through, and omits them when empty', () => {
     const a = activity();
     const payload = buildAnalysisPayload(a, context(a), {
-      athleteNote: 'Pimeys yllätti',
       previousSummaries: [{ days_ago: 2, text: 'Edellinen analyysi.' }],
     });
-    assert.equal(payload.athlete_note, 'Pimeys yllätti');
     assert.deepEqual(payload.previous_summaries, [
       { days_ago: 2, text: 'Edellinen analyysi.' },
     ]);
     const bare = buildAnalysisPayload(a, context(a), {});
-    assert.ok(!('athlete_note' in bare));
     assert.ok(!('previous_summaries' in bare));
   });
 
@@ -147,5 +144,87 @@ describe('buildAnalysisPayload', () => {
       athleteHrZones: null,
     });
     assert.ok(!('athlete_hr_zones' in payload));
+  });
+});
+
+describe('detectRaceCandidate', () => {
+  const context = (a: StravaActivity) => buildTrainingContext(a, [], NOW, null);
+
+  it('flags a hard run at a standard distance', () => {
+    const a = activity({
+      name: 'Evening Run',
+      distance: 21_250,
+      average_heartrate: 172,
+      max_heartrate: 185, // hr_max_reference without DOB
+    });
+    const r = detectRaceCandidate(a, context(a));
+    assert.ok(r);
+    assert.equal(r.standard_distance, 'half marathon');
+    assert.ok(r.signals.includes('hard effort'));
+  });
+
+  it('flags a standard distance with several best-effort PRs', () => {
+    const a = activity({
+      distance: 21_105,
+      best_efforts: [
+        { name: '5K', elapsed_time: 1054, pr_rank: 1 },
+        { name: '10K', elapsed_time: 2130, pr_rank: 1 },
+        { name: 'Half-Marathon', elapsed_time: 4530, pr_rank: 2 },
+      ],
+    });
+    const r = detectRaceCandidate(a, context(a));
+    assert.ok(r);
+    assert.ok(r.signals.includes('3 best-effort PRs'));
+  });
+
+  it('ignores the activity name (it is a watch default at summary time)', () => {
+    const a = activity({ name: 'Tampere juoksee 1:15:30', distance: 12_000 });
+    assert.equal(detectRaceCandidate(a, context(a)), null);
+  });
+
+  it('needs three weak signals when there is no strong one', () => {
+    // Sunday 10:00 10 km easy run: standard distance + weekend + on the hour.
+    const sunday = activity({
+      name: 'Morning Run',
+      distance: 10_050,
+      start_date_local: '2026-07-05T10:00:10Z',
+    });
+    assert.ok(detectRaceCandidate(sunday, context(sunday)));
+    // Same run on a Tuesday evening at 18:23: only the distance.
+    const tuesday = activity({
+      name: 'Evening Run',
+      distance: 10_050,
+      start_date_local: '2026-07-07T18:23:10Z',
+    });
+    assert.equal(detectRaceCandidate(tuesday, context(tuesday)), null);
+  });
+
+  it('treats any run beyond a marathon or over 5 h as an ultra candidate', () => {
+    const fiftyK = activity({ distance: 50_300, moving_time: 4 * 3600 });
+    assert.equal(
+      detectRaceCandidate(fiftyK, context(fiftyK))?.standard_distance,
+      'ultra',
+    );
+    const twelveHours = activity({ distance: 38_000, moving_time: 12 * 3600 });
+    const r = detectRaceCandidate(twelveHours, context(twelveHours));
+    assert.equal(r?.standard_distance, 'ultra');
+    assert.ok(r?.signals.includes('ultra duration (5 h or more moving)'));
+    const marathon = activity({ distance: 42_600, moving_time: 3 * 3600 });
+    assert.equal(detectRaceCandidate(marathon, context(marathon)), null); // easy, not hard
+  });
+
+  it('puts race_candidate in the payload only when detected', () => {
+    const plain = activity();
+    assert.ok(
+      !('race_candidate' in buildAnalysisPayload(plain, context(plain), {})),
+    );
+    const race = activity({
+      distance: 42_400,
+      average_heartrate: 172,
+      max_heartrate: 185,
+    });
+    assert.ok(
+      'race_candidate' in buildAnalysisPayload(race, context(race), {}),
+    );
   });
 });
