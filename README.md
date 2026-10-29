@@ -4,7 +4,7 @@
 
 **Stravvary** (from **Strava** + **summary**) is a lightweight Vercel application built without a framework.
 
-It uses **Strava Webhooks** to automatically detect newly uploaded runs. After each run, it generates an AI-powered coaching analysis using the **OpenAI API** and appends the summary to the activity's description on Strava.
+It uses **Strava Webhooks** to automatically detect newly uploaded runs. After each run, it generates an AI-powered coaching analysis using the **Claude API** (Anthropic) and appends the summary to the activity's description on Strava.
 
 ## How it works
 
@@ -13,7 +13,7 @@ It uses **Strava Webhooks** to automatically detect newly uploaded runs. After e
    - refreshes your Strava access token
    - fetches the activity and **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`)
    - pulls this run's heart-rate zones and your last ~5 weeks of activities to build a training context (weekly/monthly load, a rolling 28-day baseline, intensity distribution, pace vs. your normal)
-   - asks OpenAI for a short Finnish coaching analysis of the run in that context: pacing/splits, interval execution, best efforts and zone distribution
+   - asks Claude for a short Finnish coaching analysis of the run in that context: pacing/splits, interval execution, best efforts and zone distribution
    - appends it to the description, marked with ⚙️ so it never double-processes
 
 Only `create` events are processed. `update` events are ignored on purpose, otherwise editing the description would trigger an infinite loop. If processing fails, nothing is written to Strava and the run can be retried (see step 5 below).
@@ -26,7 +26,7 @@ Go to https://www.strava.com/settings/api and create an app. Note the **Client I
 
 ### 2. Deploy to Vercel
 
-[![Deploy with Vercel](https://vercel.com/button)](<https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FKasperiP%2Fstravvary&env=STRAVA_CLIENT_ID,STRAVA_CLIENT_SECRET,STRAVA_VERIFY_TOKEN,OPENAI_API_KEY&envDescription=Strava%20API%20app%20credentials%2C%20a%20random%20webhook%20verify%20token%20and%20an%20OpenAI%20API%20key.%20STRAVA_REFRESH_TOKEN%20is%20added%20after%20deploying%20(step%203).&envLink=https%3A%2F%2Fgithub.com%2FKasperiP%2Fstravvary%2Fblob%2Fmain%2F.env.example&project-name=stravvary&repository-name=stravvary>)
+[![Deploy with Vercel](https://vercel.com/button)](<https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FKasperiP%2Fstravvary&env=STRAVA_CLIENT_ID,STRAVA_CLIENT_SECRET,STRAVA_VERIFY_TOKEN,ANTHROPIC_API_KEY&envDescription=Strava%20API%20app%20credentials%2C%20a%20random%20webhook%20verify%20token%20and%20an%20Anthropic%20API%20key.%20STRAVA_REFRESH_TOKEN%20is%20added%20after%20deploying%20(step%203).&envLink=https%3A%2F%2Fgithub.com%2FKasperiP%2Fstravvary%2Fblob%2Fmain%2F.env.example&project-name=stravvary&repository-name=stravvary>)
 
 The deploy flow clones this repository to your account and prompts for the required environment variables:
 
@@ -35,19 +35,19 @@ The deploy flow clones this repository to your account and prompts for the requi
 | `STRAVA_CLIENT_ID`     | from step 1                                                                                   |
 | `STRAVA_CLIENT_SECRET` | from step 1                                                                                   |
 | `STRAVA_VERIFY_TOKEN`  | any random string you invent, used for the webhook handshake and to authenticate `/api/retry` |
-| `OPENAI_API_KEY`       | from https://platform.openai.com/api-keys                                                     |
+| `ANTHROPIC_API_KEY`    | from https://console.anthropic.com/settings/keys                                              |
 
 <details>
 <summary>Optional environment variables</summary>
 
-| Variable                  | Value                                                                                            |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `OPENAI_MODEL`            | defaults to `gpt-5.6-terra`; point it at e.g. `gpt-5.4-mini` for a cheaper option                |
-| `OPENAI_REASONING_EFFORT` | `none`/`low`/`medium`/`high`/`xhigh`, defaults to `high`                                         |
-| `STRAVA_ATHLETE_ID`       | if set, only that athlete's activities are processed                                             |
-| `RUNNER_DOB`              | runner's date of birth (`YYYY-MM-DD`) for an age-based max-HR estimate; defaults to `2002-01-30` |
-| `TELEGRAM_BOT_TOKEN`      | Telegram bot token (from @BotFather) to also receive the summary/errors as messages              |
-| `TELEGRAM_CHAT_ID`        | the chat to notify, set alongside `TELEGRAM_BOT_TOKEN`                                           |
+| Variable             | Value                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------ |
+| `ANTHROPIC_MODEL`    | defaults to `claude-opus-5-5`; point it at e.g. `claude-sonnet-5-5` for a cheaper option         |
+| `ANTHROPIC_EFFORT`   | `low`/`medium`/`high`/`xhigh`/`max`, defaults to `high`                                          |
+| `STRAVA_ATHLETE_ID`  | if set, only that athlete's activities are processed                                             |
+| `RUNNER_DOB`         | runner's date of birth (`YYYY-MM-DD`) for an age-based max-HR estimate; defaults to `2002-01-30` |
+| `TELEGRAM_BOT_TOKEN` | Telegram bot token (from @BotFather) to also receive the summary/errors as messages              |
+| `TELEGRAM_CHAT_ID`   | the chat to notify, set alongside `TELEGRAM_BOT_TOKEN`                                           |
 
 All of them are documented in [`.env.example`](./.env.example).
 
@@ -108,7 +108,7 @@ curl -X DELETE "https://www.strava.com/api/v3/push_subscriptions/SUB_ID?client_i
 
 Record a run and the coaching summary appears in the activity description within a few seconds.
 
-If processing ever fails (e.g. a transient OpenAI error), nothing is written to Strava. You can reprocess the activity manually with:
+If processing ever fails (e.g. a transient Claude API error), nothing is written to Strava. You can reprocess the activity manually with:
 
 ```
 GET https://your-app.vercel.app/api/retry?id=<activityId>&token=<STRAVA_VERIFY_TOKEN>
