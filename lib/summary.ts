@@ -1,10 +1,10 @@
 // Shared summary orchestration for api/webhook.ts and scripts/preview.ts:
 // gathering everything the model needs from Strava and composing the final
-// description block. The OpenAI call itself stays with the callers (preview
+// description block. The Claude call itself stays with the callers (preview
 // captures the payload between gather and generate). No Telegram, no fs.
 
 import { buildTrainingContext, type TrainingContext } from './context.js';
-import type { SummaryExtras } from './openai.js';
+import type { SummaryExtras } from './claude.js';
 import {
   getActivityStreams,
   getActivityZones,

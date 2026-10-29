@@ -11,7 +11,7 @@ interface FetchRetryOptions {
   retryOn?: number[];
 }
 
-export const DEFAULT_RETRY_ON = [429, 500, 502, 503, 504, 529];
+const DEFAULT_RETRY_ON = [429, 500, 502, 503, 504, 529];
 
 export async function fetchWithRetry(
   url: string,

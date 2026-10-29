@@ -1,10 +1,11 @@
-// AI summary generation via the OpenAI Chat Completions API.
+// AI summary generation via the Claude Messages API (Anthropic SDK).
 //
 // Produces a short, analytical Finnish coaching note for the activity, informed
 // by the athlete's recent training context (see lib/context.ts).
 
+import Anthropic from '@anthropic-ai/sdk';
+
 import type { TrainingContext } from './context.js';
-import { DEFAULT_RETRY_ON, fetchWithRetry } from './http.js';
 import { analyzePacing } from './metrics.js';
 import { paceMinPerKm, round } from './num.js';
 import type {
@@ -19,25 +20,40 @@ import type {
 import type { StreamMetrics } from './streams.js';
 import type { WeatherSummary } from './weather.js';
 
-// A reasoning-class model by default: it "thinks" before writing (sharper,
-// better-grounded analysis). Override with OPENAI_MODEL (e.g. gpt-5.4-mini for
-// a cheaper option, or gpt-4o for a classic chat model).
-const DEFAULT_MODEL = 'gpt-5.6-terra';
+// Claude Opus 5.5 by default: it always thinks before writing (sharper,
+// better-grounded analysis). Override with ANTHROPIC_MODEL (e.g.
+// claude-sonnet-5-5 for a cheaper option).
+const DEFAULT_MODEL = 'claude-opus-5-5';
 
 /** The model generateSummary will use (env override or the default). */
 function resolveModel(): string {
-  return process.env.OPENAI_MODEL || DEFAULT_MODEL;
+  return process.env.ANTHROPIC_MODEL || DEFAULT_MODEL;
 }
 
-/** Reasoning depth for reasoning-class models: none|low|medium|high|xhigh. */
-const DEFAULT_REASONING_EFFORT = 'high';
+type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
- * Upper bound on generated tokens for reasoning models. Hidden reasoning tokens
- * count against this, so keep it generous — a tight cap can be spent entirely on
- * reasoning and return empty visible text.
+ * Reasoning depth. Opus 5.5 defaults to `medium` when omitted, so we always
+ * send it explicitly. Override with ANTHROPIC_EFFORT.
  */
-const MAX_COMPLETION_TOKENS = 4000;
+const DEFAULT_EFFORT: Effort = 'high';
+
+function resolveEffort(): Effort {
+  const raw = process.env.ANTHROPIC_EFFORT;
+  if (!raw) return DEFAULT_EFFORT;
+  if ((EFFORTS as readonly string[]).includes(raw)) return raw as Effort;
+  throw new Error(
+    `Invalid ANTHROPIC_EFFORT "${raw}" (expected one of ${EFFORTS.join('|')})`,
+  );
+}
+
+/**
+ * Upper bound on generated tokens. Hidden thinking tokens count against this,
+ * so keep it generous — a tight cap can be spent entirely on thinking and
+ * return empty visible text.
+ */
+const MAX_TOKENS = 16_000;
 
 /** Sports where pace (min/km) is the natural metric rather than km/h. */
 const FOOT_SPORTS = new Set(['Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike']);
@@ -88,10 +104,6 @@ const USER_INSTRUCTION =
   'Analysoi seuraava harjoitus urheilijan viimeaikaisen harjoittelun valossa ja ' +
   'kirjoita Strava-kuvaukseen sopiva suomenkielinen analyysi. Tiedot (JSON):';
 
-interface ChatCompletion {
-  choices?: Array<{ message?: { content?: string } }>;
-}
-
 /** Compact, non-null stat block for the activity being summarized. */
 function activityStats(activity: StravaActivity): Record<string, unknown> {
   const sport = activity.sport_type ?? activity.type;
@@ -138,7 +150,7 @@ function activityStats(activity: StravaActivity): Record<string, unknown> {
 /**
  * If the activity is a broken/test recording (near-zero distance AND near-zero
  * moving time), return a short honest Finnish note to use in place of an AI
- * analysis; otherwise null. Lets the caller skip the OpenAI call on junk and
+ * analysis; otherwise null. Lets the caller skip the Claude call on junk and
  * avoid fabricating an analysis of data that isn't real.
  */
 export function degenerateActivityNote(
@@ -232,80 +244,56 @@ export async function generateSummary(
   context: TrainingContext,
   extras: SummaryExtras = {},
 ): Promise<string> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey)
-    throw new Error('Missing required environment variable: OPENAI_API_KEY');
+  // The SDK would read this itself, but check up front so a missing key fails
+  // with a clear message in the logs rather than a generic auth error.
+  if (!process.env.ANTHROPIC_API_KEY)
+    throw new Error('Missing required environment variable: ANTHROPIC_API_KEY');
 
   const payload = buildAnalysisPayload(activity, context, extras);
 
-  const model = resolveModel();
-  const reasoning = isReasoningModel(model);
+  // Retries (429/5xx/529, honouring Retry-After) and the timeout are handled
+  // by the SDK. The model thinks before answering, so allow a generous timeout.
+  const client = new Anthropic({ timeout: 60_000, maxRetries: 2 });
 
-  const messages = [
-    { role: 'system', content: SYSTEM_PROMPT },
-    {
-      role: 'user',
-      content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
-    },
-  ];
-
-  // Reasoning models (gpt-5+, o-series) and classic chat models take different
-  // request shapes: reasoning models use `max_completion_tokens` + a
-  // `reasoning_effort` and reject a custom `temperature`; gpt-4o-class models
-  // use `max_tokens` + `temperature`.
-  const requestBody: Record<string, unknown> = reasoning
-    ? {
-        model,
-        messages,
-        max_completion_tokens: MAX_COMPLETION_TOKENS,
-        reasoning_effort:
-          process.env.OPENAI_REASONING_EFFORT || DEFAULT_REASONING_EFFORT,
-      }
-    : {
-        model,
-        messages,
-        max_tokens: 500,
-        temperature: 0.7,
-      };
-
-  const resp = await fetchWithRetry(
-    'https://api.openai.com/v1/chat/completions',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+  // Thinking is always on for Opus 5.5 (no `thinking` / `temperature` params);
+  // depth is controlled via output_config.effort. `fallbacks: 'default'` lets
+  // the API rerun on a fallback model in the same call if a safety classifier
+  // declines — practically never for a training summary, but free to enable.
+  const response = await client.beta.messages.create({
+    model: resolveModel(),
+    max_tokens: MAX_TOKENS,
+    system: SYSTEM_PROMPT,
+    output_config: { effort: resolveEffort() },
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    messages: [
+      {
+        role: 'user',
+        content: `${USER_INSTRUCTION}\n\n${JSON.stringify(payload, null, 2)}`,
       },
-      body: JSON.stringify(requestBody),
-    },
-    {
-      // Reasoning models think before answering, so allow more time.
-      timeoutMs: reasoning ? 60_000 : 30_000,
-      retries: 2,
-      // OpenAI's auth layer intermittently rejects valid keys with
-      // 401 "insufficient permissions"; the same request succeeds on retry,
-      // so treat 401 as transient here (unlike other upstreams).
-      retryOn: [...DEFAULT_RETRY_ON, 401],
-    },
-  );
+    ],
+  });
 
-  if (!resp.ok) {
-    throw new Error(`OpenAI API failed: ${resp.status} ${await resp.text()}`);
+  if (response.stop_reason === 'refusal') {
+    throw new Error(
+      `Claude refused to generate a summary (${response.stop_details?.category ?? 'unknown'})`,
+    );
+  }
+  if (response.stop_reason === 'max_tokens') {
+    throw new Error('Claude hit max_tokens before finishing the summary');
   }
 
-  const data = (await resp.json()) as ChatCompletion;
-  const text = data.choices?.[0]?.message?.content?.trim() ?? '';
+  const text = response.content
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text)
+    .join('')
+    .trim();
 
-  if (!text) throw new Error('OpenAI returned an empty summary');
+  if (!text) throw new Error('Claude returned an empty summary');
   return text;
 }
 
 // --- helpers ---------------------------------------------------------------
-
-/** OpenAI reasoning models (o-series, gpt-5+) need the reasoning request shape. */
-function isReasoningModel(model: string): boolean {
-  return /^(o\d|gpt-5)/i.test(model);
-}
 
 function isFootSport(sport?: string): boolean {
   return sport != null && FOOT_SPORTS.has(sport);

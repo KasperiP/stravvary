@@ -4,7 +4,7 @@
 // Idempotent: if the activity already carries the summary marker the run is a
 // no-op, so reprocessing an activity can never double-post.
 
-import { degenerateActivityNote, generateSummary } from './openai.js';
+import { degenerateActivityNote, generateSummary } from './claude.js';
 import {
   getAccessToken,
   getActivity,
@@ -46,7 +46,7 @@ export async function processActivity(
   });
 
   // Broken/test recordings (near-zero distance and duration) get an honest note
-  // instead of a fabricated analysis — and we skip the context + OpenAI calls.
+  // instead of a fabricated analysis — and we skip the context + Claude calls.
   const degenerate = degenerateActivityNote(activity);
   let body: string;
   let usedAi = false;

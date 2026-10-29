@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { buildTrainingContext } from '../lib/context.js';
-import { buildAnalysisPayload } from '../lib/openai.js';
+import { buildAnalysisPayload } from '../lib/claude.js';
 import type { StravaActivity, StravaSplit } from '../lib/strava.js';
 import type { StreamMetrics } from '../lib/streams.js';
 

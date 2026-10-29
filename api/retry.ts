@@ -1,5 +1,5 @@
 // Manual reprocessing endpoint: re-run the summary pipeline for one activity
-// after the automatic webhook run failed (e.g. a transient OpenAI error).
+// after the automatic webhook run failed (e.g. a transient Claude API error).
 //
 //   GET /api/retry?id=<activityId>&token=<STRAVA_VERIFY_TOKEN>
 //

@@ -3,7 +3,7 @@
 // We fetch the forecaster-edited weather forecast — which also serves recent past
 // hours — at the run's coordinates, pick the most notable hour across the run's
 // window, and render a compact one-row Finnish weather line. The same data is also
-// fed to the OpenAI coach (see lib/openai.ts) so it can account for wind/heat/cold/rain.
+// fed to the Claude coach (see lib/claude.ts) so it can account for wind/heat/cold/rain.
 //
 // FMI Open Data needs no API key. WFS 2.0.0, XML response.
 //   https://en.ilmatieteenlaitos.fi/open-data

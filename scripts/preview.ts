@@ -7,8 +7,8 @@
 //   pnpm preview 19291432797
 //   pnpm preview https://www.strava.com/activities/19291432797
 //
-// Credentials come from .env (STRAVA_* + OPENAI_API_KEY); OPENAI_MODEL /
-// OPENAI_REASONING_EFFORT override the model as usual. Output:
+// Credentials come from .env (STRAVA_* + ANTHROPIC_API_KEY); ANTHROPIC_MODEL /
+// ANTHROPIC_EFFORT override the model as usual. Output:
 //   previews/<id>.txt          — the description block exactly as production
 //                                would append it
 //   previews/<id>.payload.json — the JSON payload the model actually saw
@@ -19,7 +19,7 @@ import {
   buildAnalysisPayload,
   degenerateActivityNote,
   generateSummary,
-} from '../lib/openai.js';
+} from '../lib/claude.js';
 import { getAccessToken, getActivity, isRunSport } from '../lib/strava.js';
 import { composeSummaryBlock, gatherSummaryInputs } from '../lib/summary.js';
 import { getRunWeather } from '../lib/weather.js';
