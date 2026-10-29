@@ -46,21 +46,21 @@ describe('buildTrainingContext load/efficiency wiring', () => {
 
   it('compares EF against the recent aerobic baseline', () => {
     const current = run(1, '2026-07-08T10:00:00Z', {
-      average_heartrate: 150,
+      average_heartrate: 145,
       max_heartrate: 190, // becomes hr_max_reference (no DOB given)
     });
     const recent = [
-      run(2, '2026-06-20T10:00:00Z', { average_heartrate: 152 }),
-      run(3, '2026-06-22T10:00:00Z', { average_heartrate: 152 }),
-      run(4, '2026-06-25T10:00:00Z', { average_heartrate: 152 }),
+      run(2, '2026-06-20T10:00:00Z', { average_heartrate: 155 }),
+      run(3, '2026-06-22T10:00:00Z', { average_heartrate: 155 }),
+      run(4, '2026-06-25T10:00:00Z', { average_heartrate: 155 }),
     ];
     const ctx = buildTrainingContext(current, recent, NOW, null);
     assert.equal(ctx.hr_max_reference, 190);
     assert.ok(ctx.efficiency);
     assert.equal(ctx.efficiency.baseline_runs, 3);
-    assert.equal(ctx.efficiency.current_ef, 1.2); // (3 × 60) / 150
-    // 1.2 vs 180/152 ≈ 1.18 → ≈ +1.3%
-    assert.ok(Math.abs(ctx.efficiency.ef_vs_baseline_pct - 1.3) < 0.1);
+    assert.equal(ctx.efficiency.current_ef, 1.24); // (3 × 60) / 145
+    // 1.241 vs 180/155 = 1.161 → ≈ +6.9%
+    assert.ok(Math.abs(ctx.efficiency.ef_vs_baseline_pct - 6.9) < 0.1);
   });
 
   it('does not count an easy run with a single HR spike as hard', () => {
@@ -105,5 +105,170 @@ describe('buildTrainingContext load/efficiency wiring', () => {
     const ctx = buildTrainingContext(current, [], NOW, null);
     assert.equal(ctx.load, null);
     assert.equal(ctx.efficiency, null);
+  });
+});
+
+describe('buildTrainingContext recent history and route matching', () => {
+  const tampere: [number, number] = [61.4978, 23.761];
+
+  it('lists the last 10 days newest first, with hard flags and other sports', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', { max_heartrate: 190 });
+    const recent = [
+      run(2, '2026-06-20T10:00:00Z'), // outside 10 days
+      run(3, '2026-07-01T10:00:00Z', { average_heartrate: 170 }), // hard (≥85%)
+      run(4, '2026-07-07T18:00:00Z', { average_heartrate: 140 }),
+      run(5, '2026-07-06T18:00:00Z', { sport_type: 'Ride', distance: 30_000 }),
+    ];
+    const ctx = buildTrainingContext(current, recent, NOW, null);
+    assert.deepEqual(
+      ctx.recent_runs.map((r) => r.days_ago),
+      [1, 2, 7],
+    );
+    assert.equal(ctx.recent_runs[0]?.hard, undefined);
+    assert.equal(ctx.recent_runs[0]?.avg_hr, 140);
+    assert.equal(ctx.recent_runs[1]?.sport, 'Ride');
+    assert.equal(ctx.recent_runs[2]?.hard, true);
+    assert.equal(ctx.week_to_date.active_days, 3); // Mon 6th, Tue 7th, Wed 8th
+  });
+
+  it('matches the same route and compares to the latest match', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', {
+      start_latlng: tampere,
+      distance: 12_000,
+      total_elevation_gain: 60,
+      average_speed: 1000 / 270,
+      average_heartrate: 146,
+    });
+    const recent = [
+      run(2, '2026-07-01T10:00:00Z', {
+        start_latlng: [61.4985, 23.7615], // ~90 m away
+        distance: 12_200,
+        total_elevation_gain: 55,
+        average_speed: 1000 / 280,
+        average_heartrate: 150,
+      }),
+      run(3, '2026-06-25T10:00:00Z', {
+        start_latlng: tampere,
+        distance: 12_100,
+        total_elevation_gain: 62,
+        average_speed: 1000 / 275,
+      }),
+      run(4, '2026-07-03T10:00:00Z', {
+        start_latlng: tampere,
+        distance: 20_000, // different route
+        total_elevation_gain: 60,
+      }),
+      run(5, '2026-07-04T10:00:00Z', {
+        start_latlng: [61.52, 23.76], // ~2.5 km away
+        distance: 12_000,
+        total_elevation_gain: 60,
+      }),
+    ];
+    const ctx = buildTrainingContext(current, recent, NOW, null);
+    assert.ok(ctx.same_route);
+    assert.equal(ctx.same_route.matches_28d, 2);
+    assert.equal(ctx.same_route.last.days_ago, 7);
+    assert.equal(ctx.same_route.pace_delta_s_per_km, -10);
+    assert.equal(ctx.same_route.hr_delta_bpm, -4);
+  });
+
+  it('compares pace against similar-distance peers and ranks distance', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', {
+      distance: 24_000,
+      average_speed: 3.4,
+      average_cadence: 86,
+    });
+    const recent = [
+      run(2, '2026-06-20T10:00:00Z', {
+        distance: 10_000,
+        average_speed: 3.8,
+        average_cadence: 82,
+      }),
+      run(3, '2026-06-22T10:00:00Z', {
+        distance: 10_000,
+        average_speed: 3.8,
+        average_cadence: 82,
+      }),
+      run(4, '2026-06-24T10:00:00Z', {
+        distance: 22_000,
+        average_speed: 3.4,
+        average_cadence: 82,
+      }),
+      run(5, '2026-06-26T10:00:00Z', {
+        distance: 20_000,
+        average_speed: 3.4,
+        average_cadence: 82,
+      }),
+      run(6, '2026-06-28T10:00:00Z', {
+        distance: 26_000,
+        average_speed: 3.4,
+        average_cadence: 82,
+      }),
+    ];
+    const ctx = buildTrainingContext(current, recent, NOW, null);
+    const cmp = ctx.comparison_same_sport_rolling_28d;
+    assert.ok(cmp);
+    assert.equal(cmp.similar_distance_peers, true);
+    assert.equal(cmp.sample_size, 3);
+    assert.equal(cmp.speed_vs_recent_avg_pct, 0);
+    assert.equal(cmp.distance_rank_28d, '2nd longest');
+    assert.equal(cmp.cadence_vs_recent_spm, 8);
+  });
+
+  it('falls back to all same-sport runs when few are of similar distance', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', { distance: 24_000 });
+    const recent = [
+      run(2, '2026-06-20T10:00:00Z', { distance: 10_000 }),
+      run(3, '2026-06-22T10:00:00Z', { distance: 10_000 }),
+    ];
+    const cmp = buildTrainingContext(
+      current,
+      recent,
+      NOW,
+      null,
+    ).comparison_same_sport_rolling_28d;
+    assert.ok(cmp);
+    assert.equal(cmp.similar_distance_peers, false);
+    assert.equal(cmp.sample_size, 2);
+    assert.equal(cmp.distance_rank_28d, undefined); // too few to rank
+  });
+
+  it('reports milestones against the longer history', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', {
+      distance: 24_000,
+      average_speed: 3.5,
+    });
+    const recent = [
+      run(2, '2026-05-01T10:00:00Z', { distance: 25_000, average_speed: 3.0 }), // 68 days back
+      run(3, '2026-06-20T10:00:00Z', { distance: 10_000, average_speed: 3.6 }), // faster, 18 days back
+      run(4, '2026-07-01T10:00:00Z', { distance: 12_000, average_speed: 3.0 }),
+    ];
+    const ctx = buildTrainingContext(current, recent, NOW, null, 90);
+    assert.equal(ctx.history_days, 90);
+    assert.ok(ctx.milestones);
+    assert.equal(ctx.milestones.longest_run_since_days, 68);
+    assert.equal(ctx.milestones.fastest_10k_plus_since_days, undefined); // beaten 18 days ago
+  });
+
+  it('caps a milestone at the history length when nothing beat it', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', { distance: 30_000 });
+    const recent = [run(2, '2026-06-20T10:00:00Z', { distance: 12_000 })];
+    const ctx = buildTrainingContext(current, recent, NOW, null, 90);
+    assert.equal(ctx.milestones?.longest_run_since_days, 90);
+  });
+
+  it('flags the biggest week when it beats at least 4 prior weeks', () => {
+    // Wed 8 July; prior weeks start Mon 29 Jun, 22 Jun, 15 Jun, 8 Jun, 1 Jun.
+    const current = run(1, '2026-07-08T10:00:00Z', { distance: 20_000 });
+    const recent = [
+      run(2, '2026-07-06T10:00:00Z', { distance: 40_000 }), // this week → 60 km
+      run(3, '2026-06-30T10:00:00Z', { distance: 50_000 }),
+      run(4, '2026-06-23T10:00:00Z', { distance: 50_000 }),
+      run(5, '2026-06-16T10:00:00Z', { distance: 50_000 }),
+      run(6, '2026-06-09T10:00:00Z', { distance: 50_000 }),
+      run(7, '2026-06-02T10:00:00Z', { distance: 70_000 }), // bigger → stop
+    ];
+    const ctx = buildTrainingContext(current, recent, NOW, null, 90);
+    assert.equal(ctx.milestones?.biggest_week_since_weeks, 4);
   });
 });

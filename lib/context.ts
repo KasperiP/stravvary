@@ -20,10 +20,30 @@ import {
   type EfficiencyTrend,
   type LoadRatio,
 } from './metrics.js';
-import { round } from './num.js';
-import type { StravaActivity } from './strava.js';
+import { paceMinPerKm, round } from './num.js';
+import { isRunSport, type StravaActivity } from './strava.js';
 
 const DAY_MS = 86_400_000;
+/** Per-run history handed to the model (days before this activity). */
+const RECENT_RUNS_DAYS = 10;
+/** Same-route match: start points this close (m), distance within ±5 %. */
+const SAME_ROUTE_START_M = 300;
+const SAME_ROUTE_DISTANCE_TOLERANCE = 0.05;
+const SAME_ROUTE_ELEVATION_TOLERANCE = 0.2;
+const SAME_ROUTE_ELEVATION_SLACK_M = 15;
+/** Pace/HR comparison peers: same sport within ±25 % of this distance. */
+const PEER_DISTANCE_TOLERANCE = 0.25;
+const MIN_SIMILAR_PEERS = 3;
+/** A distance rank is only worth stating among this many same-sport runs. */
+const MIN_RANKED_RUNS = 5;
+/** Cadence vs the recent average is reported only past this (full steps/min). */
+const MIN_CADENCE_DELTA_SPM = 4;
+/** "Longest/fastest in N days" is only a milestone past this many days. */
+const MIN_MILESTONE_DAYS = 21;
+/** "Biggest week in N weeks" needs at least this many smaller prior weeks. */
+const MIN_MILESTONE_WEEKS = 4;
+const MAX_MILESTONE_WEEKS = 12;
+const MILESTONE_MIN_DISTANCE_M = 10_000;
 /** Relative-effort threshold used to classify intensity when HR is unavailable. */
 const HIGH_SUFFER_SCORE = 100;
 /** Average HR at this share of max ⇒ the session was hard throughout. */
@@ -48,17 +68,62 @@ export interface WindowStats {
   total_relative_effort: number | null;
   /** Sessions classified as hard — see `isHighIntensity`. */
   high_intensity_sessions: number;
+  /** Distinct local calendar days with at least one activity. */
+  active_days: number;
 }
+
+export type DistanceRank =
+  'longest' | '2nd longest' | 'shortest' | '2nd shortest';
 
 export interface SportComparison {
   sport_type: string;
-  /** How many recent same-sport sessions the baseline averages over. */
+  /** How many recent same-sport sessions the pace/HR baseline averages over. */
   sample_size: number;
+  /** True when the baseline was limited to runs within ±25 % of this distance. */
+  similar_distance_peers: boolean;
   speed_vs_recent_avg_pct: number | null;
   avg_hr_delta_bpm: number | null;
-  distance_vs_recent_avg_pct: number | null;
   /** Speed within ±3% of the recent same-sport average. */
   pace_is_typical: boolean | null;
+  /** Only set at the extremes of the 28-day same-sport list. */
+  distance_rank_28d?: DistanceRank;
+  /** Cadence minus the 28-day same-sport average, full steps/min; only when |Δ| ≥ 4. */
+  cadence_vs_recent_spm?: number;
+}
+
+/** One recent session, compact — lets the model reason about sequencing. */
+export interface RecentRun {
+  days_ago: number;
+  /** Only set for non-run sports. */
+  sport?: string;
+  distance_km: number;
+  pace: string | null;
+  avg_hr?: number;
+  /** Only ever true — see `isHighIntensity`. */
+  hard?: true;
+}
+
+/** The most recent run on (what looks like) the same route, and how this one compares. */
+export interface SameRouteMatch {
+  /** How many rolling-28d runs matched the route. */
+  matches_28d: number;
+  last: { days_ago: number; pace: string | null; avg_hr?: number };
+  /** This run's pace minus the last matching run's, s/km (negative = faster). */
+  pace_delta_s_per_km: number | null;
+  hr_delta_bpm: number | null;
+}
+
+/**
+ * Longer-horizon "firsts". Each field is only set when it is a milestone; a
+ * value equal to `TrainingContext.history_days` means "at least that long" —
+ * nothing in the fetched history beat it.
+ */
+export interface Milestones {
+  longest_run_since_days?: number;
+  /** Fastest average pace among runs of 10 km or more. */
+  fastest_10k_plus_since_days?: number;
+  /** This calendar week (so far) already exceeds this many prior weeks' run km. */
+  biggest_week_since_weeks?: number;
 }
 
 export interface TrainingContext {
@@ -91,14 +156,27 @@ export interface TrainingContext {
   load: LoadRatio | null;
   /** This run's aerobic EF vs the recent easy-run baseline; null unless both qualify. */
   efficiency: EfficiencyTrend | null;
+  /** How far back the fetched history reaches (bounds the milestone claims). */
+  history_days: number;
+  /** The last ~10 days before this activity, newest first. */
+  recent_runs: RecentRun[];
+  /** Null when no rolling-28d run matched this route. */
+  same_route: SameRouteMatch | null;
+  /** Null when nothing about this run is a longer-horizon first. */
+  milestones: Milestones | null;
 }
 
-/** Build the training context for `current` given the athlete's `recent` list. */
+/**
+ * Build the training context for `current` given the athlete's `recent` list.
+ * `historyDays` is how far back `recent` reaches; milestone claims are capped
+ * by it.
+ */
 export function buildTrainingContext(
   current: StravaActivity,
   recent: StravaActivity[],
   now: Date,
   dob: Date | null = null,
+  historyDays = 35,
 ): TrainingContext {
   // Anchor all windows to the current activity's local wall time so every
   // comparison stays in the same (naive local) time frame. Server `now` is an
@@ -158,6 +236,20 @@ export function buildTrainingContext(
     comparison_same_sport_rolling_28d: buildComparison(current, rolling28),
     load: computeLoadRatio(last7, [...rolling28, current]),
     efficiency: computeEfficiencyTrend(current, rolling28, hrMaxRef),
+    history_days: historyDays,
+    recent_runs: buildRecentRuns(
+      past.filter((a) => inRange(a, anchorWallMs - RECENT_RUNS_DAYS * DAY_MS)),
+      anchorWallMs,
+      hrMaxRef,
+    ),
+    same_route: findSameRoute(current, rolling28, anchorWallMs),
+    milestones: computeMilestones(
+      current,
+      past.filter((a) => inRange(a, anchorWallMs - historyDays * DAY_MS)),
+      anchorWallMs,
+      weekStartMs,
+      historyDays,
+    ),
   };
 }
 
@@ -176,8 +268,11 @@ function computeWindow(
   let effortCount = 0;
   let highIntensity = 0;
   const by_sport: Record<string, number> = {};
+  const activeDays = new Set<string>();
 
   for (const a of activities) {
+    const t = activityWallMs(a);
+    if (t != null) activeDays.add(localDateString(t));
     distance += a.distance ?? 0;
     moving += a.moving_time ?? 0;
     elevation += a.total_elevation_gain ?? 0;
@@ -202,6 +297,7 @@ function computeWindow(
     elevation_gain_m: Math.round(elevation),
     total_relative_effort: effortCount > 0 ? Math.round(effortSum) : null,
     high_intensity_sessions: highIntensity,
+    active_days: activeDays.size,
   };
 }
 
@@ -242,20 +338,33 @@ function estimateHrMax(activities: StravaActivity[]): number | null {
   return max;
 }
 
-/** Compare the current activity to recent same-sport sessions. */
+/**
+ * Compare the current activity to recent same-sport sessions. Pace and HR are
+ * compared against runs of similar distance when enough exist (a 24 km long
+ * run is not slower "than normal" because the normal is 12 km); distance is
+ * expressed as a rank, and only at the extremes.
+ */
 function buildComparison(
   current: StravaActivity,
   baseline: StravaActivity[],
 ): SportComparison | null {
-  const sport = current.sport_type ?? current.type;
+  const sport = sportOf(current);
   if (!sport) return null;
 
-  const peers = baseline.filter((a) => (a.sport_type ?? a.type) === sport);
-  if (peers.length === 0) return null;
+  const sameSport = baseline.filter((a) => sportOf(a) === sport);
+  if (sameSport.length === 0) return null;
+
+  const dist = current.distance ?? 0;
+  const similar = sameSport.filter(
+    (a) =>
+      a.distance != null &&
+      Math.abs(a.distance - dist) <= dist * PEER_DISTANCE_TOLERANCE,
+  );
+  const peers = similar.length >= MIN_SIMILAR_PEERS ? similar : sameSport;
 
   const avgSpeed = avg(peers.map((a) => a.average_speed));
   const avgHr = avg(peers.map((a) => a.average_heartrate));
-  const avgDist = avg(peers.map((a) => a.distance));
+  const avgCadence = avg(sameSport.map((a) => a.average_cadence));
 
   const speed_vs_recent_avg_pct =
     current.average_speed != null && avgSpeed != null && avgSpeed > 0
@@ -265,23 +374,205 @@ function buildComparison(
     current.average_heartrate != null && avgHr != null
       ? Math.round(current.average_heartrate - avgHr)
       : null;
-  const distance_vs_recent_avg_pct =
-    current.distance != null && avgDist != null && avgDist > 0
-      ? round((current.distance / avgDist - 1) * 100, 1)
-      : null;
   const pace_is_typical =
     speed_vs_recent_avg_pct != null
       ? Math.abs(speed_vs_recent_avg_pct) <= 3
       : null;
 
-  return {
+  const out: SportComparison = {
     sport_type: sport,
     sample_size: peers.length,
+    similar_distance_peers: peers === similar,
     speed_vs_recent_avg_pct,
     avg_hr_delta_bpm,
-    distance_vs_recent_avg_pct,
     pace_is_typical,
   };
+
+  const rank = distanceRank(current, sameSport);
+  if (rank) out.distance_rank_28d = rank;
+
+  if (current.average_cadence != null && avgCadence != null) {
+    // Strava reports run cadence per leg; double for full steps/min.
+    const delta = Math.round((current.average_cadence - avgCadence) * 2);
+    if (Math.abs(delta) >= MIN_CADENCE_DELTA_SPM)
+      out.cadence_vs_recent_spm = delta;
+  }
+  return out;
+}
+
+/** Where `current` sits by distance among same-sport runs; extremes only. */
+function distanceRank(
+  current: StravaActivity,
+  sameSport: StravaActivity[],
+): DistanceRank | null {
+  const n = sameSport.length + 1;
+  if (n < MIN_RANKED_RUNS) return null;
+  const dist = current.distance ?? 0;
+  const longer = sameSport.filter((a) => (a.distance ?? 0) > dist).length;
+  const shorter = sameSport.filter((a) => (a.distance ?? 0) < dist).length;
+  if (longer === 0) return 'longest';
+  if (longer === 1) return '2nd longest';
+  if (shorter === 0) return 'shortest';
+  if (shorter === 1) return '2nd shortest';
+  return null;
+}
+
+/** The last ~10 days of sessions before this one, newest first. */
+function buildRecentRuns(
+  activities: StravaActivity[],
+  anchorWallMs: number,
+  hrMax: number | null,
+): RecentRun[] {
+  return [...activities]
+    .sort((a, b) => (activityWallMs(b) ?? 0) - (activityWallMs(a) ?? 0))
+    .map((a) => {
+      const sport = sportOf(a);
+      const run: RecentRun = {
+        days_ago: daysAgo(a, anchorWallMs),
+        distance_km: round((a.distance ?? 0) / 1000, 1),
+        pace: paceMinPerKm(a.average_speed),
+      };
+      if (sport && !isRunSport(sport)) run.sport = sport;
+      if (a.average_heartrate != null)
+        run.avg_hr = Math.round(a.average_heartrate);
+      if (isHighIntensity(a, hrMax)) run.hard = true;
+      return run;
+    });
+}
+
+/**
+ * Find rolling-28d runs on what looks like the same route — same start point
+ * (within 300 m), same distance (±5 %) and similar climbing — and compare this
+ * run to the most recent of them. The honest like-for-like comparison: same
+ * loop, different day.
+ */
+function findSameRoute(
+  current: StravaActivity,
+  rolling28: StravaActivity[],
+  anchorWallMs: number,
+): SameRouteMatch | null {
+  const sport = sportOf(current);
+  const start = current.start_latlng;
+  const dist = current.distance;
+  if (!sport || !start || !dist) return null;
+  const climb = current.total_elevation_gain ?? 0;
+  const climbSlack = Math.max(
+    climb * SAME_ROUTE_ELEVATION_TOLERANCE,
+    SAME_ROUTE_ELEVATION_SLACK_M,
+  );
+
+  const matches = rolling28
+    .filter(
+      (a) =>
+        sportOf(a) === sport &&
+        a.start_latlng != null &&
+        a.distance != null &&
+        metresBetween(start, a.start_latlng) <= SAME_ROUTE_START_M &&
+        Math.abs(a.distance - dist) <= dist * SAME_ROUTE_DISTANCE_TOLERANCE &&
+        Math.abs((a.total_elevation_gain ?? 0) - climb) <= climbSlack,
+    )
+    .sort((a, b) => (activityWallMs(b) ?? 0) - (activityWallMs(a) ?? 0));
+  const last = matches[0];
+  if (!last) return null;
+
+  const out: SameRouteMatch = {
+    matches_28d: matches.length,
+    last: {
+      days_ago: daysAgo(last, anchorWallMs),
+      pace: paceMinPerKm(last.average_speed),
+    },
+    pace_delta_s_per_km:
+      current.average_speed && last.average_speed
+        ? Math.round(1000 / current.average_speed - 1000 / last.average_speed)
+        : null,
+    hr_delta_bpm:
+      current.average_heartrate != null && last.average_heartrate != null
+        ? Math.round(current.average_heartrate - last.average_heartrate)
+        : null,
+  };
+  if (last.average_heartrate != null)
+    out.last.avg_hr = Math.round(last.average_heartrate);
+  return out;
+}
+
+/**
+ * Longer-horizon firsts over the whole fetched history (runs only). A field
+ * is set when the last run that beat this one is at least MIN_MILESTONE_DAYS
+ * back, or none did (then the value is the history length: "at least").
+ */
+function computeMilestones(
+  current: StravaActivity,
+  history: StravaActivity[],
+  anchorWallMs: number,
+  weekStartMs: number,
+  historyDays: number,
+): Milestones | null {
+  const sport = sportOf(current);
+  if (!sport || !isRunSport(sport)) return null;
+  const runs = history.filter((a) => isRunSport(sportOf(a)));
+  const out: Milestones = {};
+
+  const dist = current.distance ?? 0;
+  if (dist >= MILESTONE_MIN_DISTANCE_M) {
+    const since = daysSinceLast(
+      runs.filter((a) => (a.distance ?? 0) >= dist),
+      anchorWallMs,
+      historyDays,
+    );
+    if (since >= MIN_MILESTONE_DAYS) out.longest_run_since_days = since;
+  }
+
+  const speed = current.average_speed ?? 0;
+  if (dist >= MILESTONE_MIN_DISTANCE_M && speed > 0) {
+    const since = daysSinceLast(
+      runs.filter(
+        (a) =>
+          (a.distance ?? 0) >= MILESTONE_MIN_DISTANCE_M &&
+          (a.average_speed ?? 0) >= speed,
+      ),
+      anchorWallMs,
+      historyDays,
+    );
+    if (since >= MIN_MILESTONE_DAYS) out.fastest_10k_plus_since_days = since;
+  }
+
+  // Run km this calendar week (incl. this run) vs each prior full week.
+  const historyStartMs = anchorWallMs - historyDays * DAY_MS;
+  const weekKm = (startMs: number, endMs: number): number =>
+    runs
+      .filter((a) => {
+        const t = activityWallMs(a);
+        return t != null && t >= startMs && t < endMs;
+      })
+      .reduce((km, a) => km + (a.distance ?? 0) / 1000, 0);
+  const thisWeek = weekKm(weekStartMs, anchorWallMs + 1) + dist / 1000;
+  let smallerWeeks = 0;
+  for (let k = 1; k <= MAX_MILESTONE_WEEKS; k++) {
+    const start = weekStartMs - k * 7 * DAY_MS;
+    if (start < historyStartMs) break;
+    if (weekKm(start, start + 7 * DAY_MS) >= thisWeek) break;
+    smallerWeeks++;
+  }
+  if (smallerWeeks >= MIN_MILESTONE_WEEKS)
+    out.biggest_week_since_weeks = smallerWeeks;
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/** Days since the most recent of `activities`, or `fallback` when empty. */
+function daysSinceLast(
+  activities: StravaActivity[],
+  anchorWallMs: number,
+  fallback: number,
+): number {
+  let latest: number | null = null;
+  for (const a of activities) {
+    const t = activityWallMs(a);
+    if (t != null && (latest == null || t > latest)) latest = t;
+  }
+  return latest == null
+    ? fallback
+    : Math.floor((anchorWallMs - latest) / DAY_MS);
 }
 
 // --- small helpers ---------------------------------------------------------
@@ -348,6 +639,26 @@ function elapsedDays(startMs: number, anchorMs: number): number {
 /** Wall-frame ms → "YYYY-MM-DD" (the frame is naive-local, so this is the local date). */
 function localDateString(wallMs: number): string {
   return new Date(wallMs).toISOString().slice(0, 10);
+}
+
+function sportOf(a: StravaActivity): string | undefined {
+  return a.sport_type ?? a.type;
+}
+
+/** Whole calendar days (wall frame) from `a` back to the anchor. */
+function daysAgo(a: StravaActivity, anchorWallMs: number): number {
+  const t = activityWallMs(a) ?? anchorWallMs;
+  return Math.round(
+    (startOfDayWallMs(anchorWallMs) - startOfDayWallMs(t)) / DAY_MS,
+  );
+}
+
+/** Equirectangular distance in metres — plenty for a 300 m match radius. */
+function metresBetween(a: [number, number], b: [number, number]): number {
+  const toRad = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * toRad;
+  const dLon = (b[1] - a[1]) * toRad * Math.cos(((a[0] + b[0]) / 2) * toRad);
+  return Math.sqrt(dLat * dLat + dLon * dLon) * 6_371_000;
 }
 
 function avg(values: Array<number | undefined>): number | null {

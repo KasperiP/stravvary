@@ -74,6 +74,51 @@ describe('buildAnalysisPayload', () => {
     assert.equal(pacing.split_type, 'even');
   });
 
+  it('withholds stream decoupling under 5% and does not fall back to drift', () => {
+    const a = activity({ splits_metric: driftingSplits() });
+    const pacing = pacingOf(
+      buildAnalysisPayload(a, context(a), {
+        streamMetrics: { ...emptyStreamMetrics, decoupling_pct: 2.1 },
+      }),
+    );
+    assert.ok(!('decoupling_pct' in pacing));
+    assert.ok(!('hr_drift_pct' in pacing));
+  });
+
+  it('drops 1 km auto-laps that mirror the splits, keeps manual laps', () => {
+    const lap = (distance: number) => ({ distance, average_speed: 3.3 });
+    const auto = activity({
+      splits_metric: driftingSplits(),
+      laps: [...Array.from({ length: 8 }, () => lap(1000)), lap(120)],
+    });
+    const autoCurrent = buildAnalysisPayload(auto, context(auto), {})
+      .current_activity as Record<string, unknown>;
+    assert.ok(!('laps' in autoCurrent));
+
+    const manual = activity({
+      splits_metric: driftingSplits(),
+      laps: [lap(2000), lap(1000), lap(400), lap(1000), lap(400), lap(3200)],
+    });
+    const manualCurrent = buildAnalysisPayload(manual, context(manual), {})
+      .current_activity as Record<string, unknown>;
+    assert.equal((manualCurrent.laps as unknown[]).length, 6);
+  });
+
+  it('passes the athlete note and previous summaries through', () => {
+    const a = activity();
+    const payload = buildAnalysisPayload(a, context(a), {
+      athleteNote: 'Pimeys yllätti',
+      previousSummaries: [{ days_ago: 2, text: 'Edellinen analyysi.' }],
+    });
+    assert.equal(payload.athlete_note, 'Pimeys yllätti');
+    assert.deepEqual(payload.previous_summaries, [
+      { days_ago: 2, text: 'Edellinen analyysi.' },
+    ]);
+    const bare = buildAnalysisPayload(a, context(a), {});
+    assert.ok(!('athlete_note' in bare));
+    assert.ok(!('previous_summaries' in bare));
+  });
+
   it('omits the pacing block entirely without splits or streams', () => {
     const a = activity();
     const payload = buildAnalysisPayload(a, context(a), {});

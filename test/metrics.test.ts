@@ -39,15 +39,23 @@ describe('analyzePacing', () => {
     const p = analyzePacing(twoPhase(4, 300, 4, 300));
     assert.ok(p);
     assert.equal(p.split_type, 'even');
-    assert.equal(p.second_half_vs_first_pct, 0);
+    assert.equal(p.second_half_delta_s_per_km, null);
     assert.equal(p.fade, false);
   });
 
-  it('classifies a negative split', () => {
+  it('classifies a negative split and reports the delta in s/km', () => {
     const p = analyzePacing(twoPhase(4, 310, 4, 300));
     assert.ok(p);
     assert.equal(p.split_type, 'negative');
-    assert.ok(p.second_half_vs_first_pct < -1);
+    assert.equal(p.second_half_delta_s_per_km, -10);
+  });
+
+  it('withholds a pace delta under 8 s/km but still classifies the split', () => {
+    const p = analyzePacing(twoPhase(4, 300, 4, 305)); // +1.7%, 5 s/km
+    assert.ok(p);
+    assert.equal(p.split_type, 'positive');
+    assert.equal(p.second_half_delta_s_per_km, null);
+    assert.equal(p.last_quarter_delta_s_per_km, null);
   });
 
   it('uses the ±1% boundary inclusively', () => {
@@ -63,7 +71,7 @@ describe('analyzePacing', () => {
     const p = analyzePacing(twoPhase(6, 300, 2, 330)); // last 2 of 8 km +10%
     assert.ok(p);
     assert.equal(p.fade, true);
-    assert.ok((p.last_quarter_vs_rest_pct ?? 0) >= 8);
+    assert.equal(p.last_quarter_delta_s_per_km, 30);
   });
 
   it('excludes a trailing partial split from the analysis', () => {
@@ -164,6 +172,21 @@ describe('computeEfficiencyTrend', () => {
     assert.equal(r.current_ef, 1.2); // 180 / 150
     assert.equal(r.baseline_runs, 3);
     assert.ok(Math.abs(r.ef_vs_baseline_pct - 6.7) < 0.1);
+    assert.equal(r.rank_among_recent, 1);
+  });
+
+  it('withholds an EF difference under 5% (single-run EF is noisy)', () => {
+    const current = easyRun(3.0, 155);
+    const baseline = [easyRun(3.0, 160), easyRun(3.0, 160), easyRun(3.0, 160)];
+    assert.equal(computeEfficiencyTrend(current, baseline, 200), null); // +3.2%
+  });
+
+  it('ranks the current run among the baseline', () => {
+    const current = easyRun(3.0, 164); // still aerobic (82% of 200)
+    const baseline = [easyRun(3.0, 150), easyRun(3.0, 155), easyRun(3.0, 160)];
+    const r = computeEfficiencyTrend(current, baseline, 200);
+    assert.ok(r);
+    assert.equal(r.rank_among_recent, 4); // worst of the four
   });
 
   it('returns null when the current run is not aerobic', () => {

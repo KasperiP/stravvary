@@ -20,21 +20,30 @@ const EVEN_SPLIT_PCT = 1;
 const FADE_PCT = 8;
 /** HR-based metrics need HR on at least this share of the samples/splits. */
 const MIN_HR_COVERAGE = 0.8;
+/** Pace deltas smaller than this (s/km) are noise and never reach the prompt. */
+const MIN_REPORT_DELTA_S_PER_KM = 8;
+/** HR drift / decoupling below this (%) is normal and never reaches the prompt. */
+const MIN_REPORT_DRIFT_PCT = 5;
 
 /** Conclusions about how the run's pace and HR developed, from per-km splits. */
 interface PacingAnalysis {
   /** negative = sped up, positive = slowed down, even = within ±1%. */
   split_type: 'negative' | 'even' | 'positive';
-  /** Second-half pace vs first half, % — positive means it slowed. */
-  second_half_vs_first_pct: number;
-  /** Last-quarter pace vs the rest, % — positive means it slowed. */
-  last_quarter_vs_rest_pct: number | null;
+  /**
+   * Second-half pace minus first-half pace in s/km (negative = sped up).
+   * Null when the difference is under MIN_REPORT_DELTA_S_PER_KM — a runner
+   * would not notice it, so the model must not narrate it.
+   */
+  second_half_delta_s_per_km: number | null;
+  /** Last-quarter pace minus the rest, s/km (positive = slowed); same gate. */
+  last_quarter_delta_s_per_km: number | null;
   /** True when the last quarter was markedly (≥8%) slower than the rest. */
   fade: boolean;
   /**
    * Splits-based aerobic-decoupling proxy: how much HR rose relative to pace
    * from the first half to the second (Pa:HR, % — positive = drift). The
-   * per-half EF ratio self-normalizes for pace changes.
+   * per-half EF ratio self-normalizes for pace changes. Null below
+   * MIN_REPORT_DRIFT_PCT: a normal value is not a finding.
    */
   hr_drift_pct: number | null;
 }
@@ -87,11 +96,25 @@ export function analyzePacing(splits?: StravaSplit[]): PacingAnalysis | null {
 
   return {
     split_type,
-    second_half_vs_first_pct: secondVsFirst,
-    last_quarter_vs_rest_pct: lastQuarterVsRest,
+    second_half_delta_s_per_km: reportableDelta(paceSecond, paceFirst),
+    last_quarter_delta_s_per_km:
+      paceLast != null && paceRest != null
+        ? reportableDelta(paceLast, paceRest)
+        : null,
     fade: lastQuarterVsRest != null && lastQuarterVsRest >= FADE_PCT,
-    hr_drift_pct: hrDrift(first, second, usable),
+    hr_drift_pct: reportableDrift(hrDrift(first, second, usable)),
   };
+}
+
+/** Pace difference (s/m → s/km, rounded), or null when under the report gate. */
+function reportableDelta(pace: number, reference: number): number | null {
+  const delta = Math.round((pace - reference) * 1000);
+  return Math.abs(delta) >= MIN_REPORT_DELTA_S_PER_KM ? delta : null;
+}
+
+/** A drift/decoupling value, or null when it is within the normal band. */
+export function reportableDrift(pct: number | null): number | null {
+  return pct != null && pct >= MIN_REPORT_DRIFT_PCT ? pct : null;
 }
 
 /** Time-weighted pace in s/m for a group of splits, or null when empty. */
@@ -207,6 +230,8 @@ export interface EfficiencyTrend {
   ef_vs_baseline_pct: number;
   /** How many recent aerobic runs the baseline averages over. */
   baseline_runs: number;
+  /** 1 = the best EF of this run plus all baseline runs; baseline_runs + 1 = worst. */
+  rank_among_recent: number;
 }
 
 /** Upper HR bound (share of max) for a run to count as aerobic/easy. */
@@ -214,6 +239,12 @@ const AEROBIC_HR_SHARE = 0.82;
 const MIN_EF_DISTANCE_M = 3000;
 const MIN_EF_MOVING_S = 20 * 60;
 const MIN_EF_BASELINE_RUNS = 3;
+/**
+ * Single-run EF is noisy: a fast finish, hills, wind or a few degrees of heat
+ * move it several percent (summary-level EF uses raw pace, not GAP). Below
+ * this the difference is not evidence of anything, so it is withheld.
+ */
+const MIN_EF_REPORT_PCT = 5;
 
 /**
  * Compare the current run's EF to the recent aerobic baseline. EF is only
@@ -232,14 +263,19 @@ export function computeEfficiencyTrend(
   if (baseline.length < MIN_EF_BASELINE_RUNS) return null;
 
   const currentEf = ef(current);
-  const baselineEf = sum(baseline.map(ef)) / baseline.length;
+  const baselineEfs = baseline.map(ef);
+  const baselineEf = sum(baselineEfs) / baseline.length;
   if (currentEf <= 0 || baselineEf <= 0) return null;
+
+  const vsBaselinePct = round((currentEf / baselineEf - 1) * 100, 1);
+  if (Math.abs(vsBaselinePct) < MIN_EF_REPORT_PCT) return null;
 
   return {
     current_ef: round(currentEf, 2),
     baseline_ef: round(baselineEf, 2),
-    ef_vs_baseline_pct: round((currentEf / baselineEf - 1) * 100, 1),
+    ef_vs_baseline_pct: vsBaselinePct,
     baseline_runs: baseline.length,
+    rank_among_recent: 1 + baselineEfs.filter((e) => e > currentEf).length,
   };
 }
 

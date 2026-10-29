@@ -371,42 +371,50 @@ interface ListActivitiesOptions {
   before?: number;
   /** Page size (Strava caps this at 200). */
   perPage?: number;
+  /** How many pages to walk at most before giving up on completeness. */
+  maxPages?: number;
 }
 
 /**
  * List the authenticated athlete's activities (GET /athlete/activities).
  *
  * Returns the lighter `SummaryActivity` shape — HR / suffer_score / watts are
- * present only when they were recorded, so callers must null-check. We fetch a
- * single page (a ~5-week window sits well under 200 activities for a normal
- * athlete) and warn if the page comes back full, since that hints at truncation.
+ * present only when they were recorded, so callers must null-check. Pages are
+ * fetched until one comes back short; a ~13-week window is normally one page,
+ * so the loop is insurance, capped at `maxPages` (warned when hit).
  */
 export async function listAthleteActivities(
   accessToken: string,
-  { after, before, perPage = 200 }: ListActivitiesOptions = {},
+  { after, before, perPage = 200, maxPages = 3 }: ListActivitiesOptions = {},
 ): Promise<StravaActivity[]> {
-  const params = new URLSearchParams({ per_page: String(perPage) });
-  if (after != null) params.set('after', String(after));
-  if (before != null) params.set('before', String(before));
+  const all: StravaActivity[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const params = new URLSearchParams({
+      per_page: String(perPage),
+      page: String(page),
+    });
+    if (after != null) params.set('after', String(after));
+    if (before != null) params.set('before', String(before));
 
-  const resp = await fetchWithRetry(
-    `${API_BASE}/athlete/activities?${params.toString()}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
+    const resp = await fetchWithRetry(
+      `${API_BASE}/athlete/activities?${params.toString()}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!resp.ok) {
+      throw new Error(
+        `Strava list activities failed: ${resp.status} ${await resp.text()}`,
+      );
+    }
+
+    const activities = (await resp.json()) as StravaActivity[];
+    all.push(...activities);
+    if (activities.length < perPage) return all;
+  }
+  console.warn(
+    `[strava] listAthleteActivities stopped after ${maxPages} full pages; ` +
+      'the window may be truncated.',
   );
-  if (!resp.ok) {
-    throw new Error(
-      `Strava list activities failed: ${resp.status} ${await resp.text()}`,
-    );
-  }
-
-  const activities = (await resp.json()) as StravaActivity[];
-  if (activities.length >= perPage) {
-    console.warn(
-      `[strava] listAthleteActivities returned a full page (${perPage}); ` +
-        'the window may be truncated. Consider paginating.',
-    );
-  }
-  return activities;
+  return all;
 }
 
 export async function updateActivityDescription(
