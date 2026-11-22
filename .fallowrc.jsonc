@@ -19,5 +19,8 @@
     //   "**/generated/**"     // OpenAPI, Protobuf codegen
     // ]
   },
+  // TS 7 runs only `pnpm typecheck`, by path (its `tsc` bin clashes with TS 6's,
+  // which typescript-eslint still needs), so fallow can't see it referenced.
+  "ignoreDependencies": ["typescript-7"],
   "rules": {},
 }
