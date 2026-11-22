@@ -29,11 +29,10 @@ export async function notifySummaryAdded(params: {
   const { activityId, activityName, summary, elapsedMs } = params;
   const name = escapeHtml(activityName || `aktiviteetti ${activityId}`);
   const text =
-    `✅ <b>Yhteenveto lisätty</b> · ` +
-    `<a href="${activityUrl(activityId)}">${name}</a>\n\n` +
+    `✅ <b>Yhteenveto lisätty</b> · <b>${name}</b>\n\n` +
     `${escapeHtml(clamp(summary))}\n\n` +
     `⏱️ Käsittelyaika: ${formatDuration(elapsedMs)}`;
-  await sendMessage(text);
+  await sendMessage(text, [stravaButton(activityId)]);
 }
 
 /** Notify that processing an activity failed. Never throws. */
@@ -49,18 +48,17 @@ export async function notifyProcessingFailed(params: {
   const detail = errorDetail(error);
   const errLine = `<code>${escapeHtml(clamp(detail))}</code>`;
   const timeLine = `⏱️ Käsittelyaika: ${formatDuration(elapsedMs)}`;
-  const retryLine = retryUrl
-    ? `\n🔁 <a href="${escapeHtml(retryUrl)}">Yritä uudelleen</a>`
-    : '';
 
   const text = isAuthError
     ? `🔑 <b>Strava-tunnistautuminen vanhentunut</b>\n` +
       `Aktiviteettia ${activityId} ei käsitelty. Uudelleenvaltuuta osoitteessa /api/auth.\n` +
-      `${errLine}${retryLine}\n\n${timeLine}`
-    : `❌ <b>Yhteenvedon lisääminen epäonnistui</b> · ` +
-      `<a href="${activityUrl(activityId)}">aktiviteetti ${activityId}</a>\n` +
-      `${errLine}${retryLine}\n\n${timeLine}`;
-  await sendMessage(text);
+      `${errLine}\n\n${timeLine}`
+    : `❌ <b>Yhteenvedon lisääminen epäonnistui</b> · aktiviteetti ${activityId}\n` +
+      `${errLine}\n\n${timeLine}`;
+
+  const buttons = [stravaButton(activityId)];
+  if (retryUrl) buttons.push({ text: '🔁 Yritä uudelleen', url: retryUrl });
+  await sendMessage(text, buttons);
 }
 
 // ---------------------------------------------------------------------------
@@ -77,12 +75,31 @@ function errorDetail(error: unknown): string {
   }
 }
 
+/** An inline-keyboard URL button shown under the message. */
+interface UrlButton {
+  text: string;
+  url: string;
+}
+
+function stravaButton(activityId: number): UrlButton {
+  return { text: '🔗 Avaa Stravassa', url: activityUrl(activityId) };
+}
+
 /**
- * Send a message to the configured chat. No-op (with a log line) when the bot
- * token or chat id is missing, so the app runs fine without Telegram configured.
- * Swallows every error — a failed notification must never break processing.
+ * Send a message to the configured chat, with optional URL buttons rendered as a
+ * single inline-keyboard row. No-op (with a log line) when the bot token or chat
+ * id is missing, so the app runs fine without Telegram configured. Swallows every
+ * error — a failed notification must never break processing.
+ *
+ * Telegram rejects the WHOLE message (400, e.g. BUTTON_URL_INVALID) when a button
+ * URL isn't a public http(s) URL — e.g. a localhost retry link under `vercel dev`.
+ * In that case we resend once without buttons, appending the links as plain text
+ * so nothing is lost.
  */
-async function sendMessage(text: string): Promise<void> {
+async function sendMessage(
+  text: string,
+  buttons: UrlButton[] = [],
+): Promise<void> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) {
@@ -92,21 +109,40 @@ async function sendMessage(text: string): Promise<void> {
     return;
   }
 
-  try {
-    const resp = await fetchWithRetry(
+  const post = (payload: Record<string, unknown>) =>
+    fetchWithRetry(
       `https://api.telegram.org/bot${token}/sendMessage`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chat_id: chatId,
-          text,
           parse_mode: 'HTML',
           disable_web_page_preview: true,
+          ...payload,
         }),
       },
       { timeoutMs: 8_000, retries: 2 },
     );
+
+  try {
+    let resp = await post(
+      buttons.length > 0
+        ? { text, reply_markup: { inline_keyboard: [buttons] } }
+        : { text },
+    );
+
+    if (resp.status === 400 && buttons.length > 0) {
+      const body = await resp.text().catch(() => '');
+      console.warn(
+        `[telegram] sendMessage with buttons rejected (${body}) — resending without buttons`,
+      );
+      const links = buttons
+        .map((b) => `<a href="${escapeHtml(b.url)}">${escapeHtml(b.text)}</a>`)
+        .join(' · ');
+      resp = await post({ text: `${text}\n${links}` });
+    }
+
     if (!resp.ok) {
       const body = await resp.text().catch(() => '');
       console.warn(
