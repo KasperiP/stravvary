@@ -35,7 +35,7 @@ export const MARKER = '⚙️'; // marks activities we already summarized, so we
 const DEFAULT_RUNNER_DOB = '2002-01-30';
 
 /** Everything generateSummary/buildAnalysisPayload need, plus caller diagnostics. */
-export interface SummaryInputs {
+interface SummaryInputs {
   context: TrainingContext;
   extras: SummaryExtras;
   /** How many recent activities informed the context (for progress logging). */
@@ -44,7 +44,7 @@ export interface SummaryInputs {
   hasStreams: boolean;
 }
 
-export interface GatherOptions {
+interface GatherOptions {
   now?: Date;
   /** Weather fetched by the caller (it's needed before the degenerate check). */
   weather?: WeatherSummary | null;

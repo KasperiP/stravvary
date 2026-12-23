@@ -28,7 +28,7 @@ const MAX_WINDOW_HOURS = 6;
 const HOUR_MS = 3_600_000;
 
 /** Run-span aggregates handed to the AI coach (not shown in the Sää section). */
-export interface WeatherWindow {
+interface WeatherWindow {
   minTempC: number;
   maxTempC: number;
   maxWindMs: number;

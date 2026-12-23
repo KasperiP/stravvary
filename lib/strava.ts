@@ -110,7 +110,7 @@ export interface StravaStreamSet {
 }
 
 /** The subset of the Strava athlete profile we read (from GET /athlete). */
-export interface StravaAthlete {
+interface StravaAthlete {
   id?: number;
   firstname?: string;
   lastname?: string;

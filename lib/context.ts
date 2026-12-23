@@ -53,7 +53,7 @@ const HARD_PEAK_HR_SHARE = 0.95;
 /** A peak only counts when the average reached this share too (not an easy run). */
 const HARD_PEAK_MIN_AVG_SHARE = 0.78;
 
-export interface WindowStats {
+interface WindowStats {
   /** Rolling windows: fixed length. Calendar windows: elapsed days so far (1-based). */
   days: number;
   /** Local date (YYYY-MM-DD) the period started; only set on calendar windows. */
@@ -72,10 +72,9 @@ export interface WindowStats {
   active_days: number;
 }
 
-export type DistanceRank =
-  'longest' | '2nd longest' | 'shortest' | '2nd shortest';
+type DistanceRank = 'longest' | '2nd longest' | 'shortest' | '2nd shortest';
 
-export interface SportComparison {
+interface SportComparison {
   sport_type: string;
   /** How many recent same-sport sessions the pace/HR baseline averages over. */
   sample_size: number;
@@ -92,7 +91,7 @@ export interface SportComparison {
 }
 
 /** One recent session, compact — lets the model reason about sequencing. */
-export interface RecentRun {
+interface RecentRun {
   days_ago: number;
   /** Only set for non-run sports. */
   sport?: string;
@@ -104,7 +103,7 @@ export interface RecentRun {
 }
 
 /** The most recent run on (what looks like) the same route, and how this one compares. */
-export interface SameRouteMatch {
+interface SameRouteMatch {
   /** How many rolling-28d runs matched the route. */
   matches_28d: number;
   last: { days_ago: number; pace: string | null; avg_hr?: number };
@@ -118,7 +117,7 @@ export interface SameRouteMatch {
  * value equal to `TrainingContext.history_days` means "at least that long" —
  * nothing in the fetched history beat it.
  */
-export interface Milestones {
+interface Milestones {
   longest_run_since_days?: number;
   /** Fastest average pace among runs of 10 km or more. */
   fastest_10k_plus_since_days?: number;

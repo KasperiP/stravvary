@@ -169,7 +169,7 @@ const USER_INSTRUCTION =
   'kirjoita Strava-kuvaukseen sopiva suomenkielinen analyysi. Tiedot (JSON):';
 
 /** Why a run might be a race: shown to the model, which decides whether to search. */
-export interface RaceCandidate {
+interface RaceCandidate {
   /** The standard distance this run matches, when it matches one. */
   standard_distance?: string;
   /** Human-readable signals, in the order they were found. */
