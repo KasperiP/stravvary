@@ -42,7 +42,7 @@ The deploy flow clones this repository to your account and prompts for the requi
 
 | Variable             | Value                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------ |
-| `ANTHROPIC_MODEL`    | defaults to `claude-opus-5-5`; point it at e.g. `claude-sonnet-5-5` for a cheaper option         |
+| `ANTHROPIC_MODEL`    | defaults to `claude-opus-5-6`; point it at e.g. `claude-sonnet-5-6` for a cheaper option         |
 | `ANTHROPIC_EFFORT`   | `low`/`medium`/`high`/`xhigh`/`max`, defaults to `high`                                          |
 | `STRAVA_ATHLETE_ID`  | if set, only that athlete's activities are processed                                             |
 | `RUNNER_DOB`         | runner's date of birth (`YYYY-MM-DD`) for an age-based max-HR estimate; defaults to `2002-01-30` |

@@ -24,10 +24,10 @@ import type {
 import type { StreamMetrics } from './streams.js';
 import type { WeatherSummary } from './weather.js';
 
-// Claude Opus 5.5 by default: it always thinks before writing (sharper,
+// Claude Opus 5.6 by default: it always thinks before writing (sharper,
 // better-grounded analysis). Override with ANTHROPIC_MODEL (e.g.
-// claude-sonnet-5-5 for a cheaper option).
-const DEFAULT_MODEL = 'claude-opus-5-5';
+// claude-sonnet-5-6 for a cheaper option).
+const DEFAULT_MODEL = 'claude-opus-5-6';
 
 /** The model generateSummary will use (env override or the default). */
 function resolveModel(): string {
@@ -38,7 +38,7 @@ type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
- * Reasoning depth. Opus 5.5 defaults to `medium` when omitted, so we always
+ * Reasoning depth. Opus 5.6 defaults to `medium` when omitted, so we always
  * send it explicitly. Override with ANTHROPIC_EFFORT.
  */
 const DEFAULT_EFFORT: Effort = 'high';
@@ -422,7 +422,7 @@ export async function generateSummary(
     },
   ];
 
-  // Thinking is always on for Opus 5.5 (no `thinking` / `temperature` params);
+  // Thinking is always on for Opus 5.6 (no `thinking` / `temperature` params);
   // depth is controlled via output_config.effort. `fallbacks: 'default'` lets
   // the API rerun on a fallback model in the same call if a safety classifier
   // declines — practically never for a training summary, but free to enable.
