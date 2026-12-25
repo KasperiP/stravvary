@@ -380,12 +380,13 @@ interface ListActivitiesOptions {
  *
  * Returns the lighter `SummaryActivity` shape — HR / suffer_score / watts are
  * present only when they were recorded, so callers must null-check. Pages are
- * fetched until one comes back short; a ~13-week window is normally one page,
- * so the loop is insurance, capped at `maxPages` (warned when hit).
+ * fetched until one comes back short, capped at `maxPages` (warned when hit).
+ * With `after` set Strava returns the oldest first, so hitting the cap would
+ * drop the newest activities: keep it well above the expected volume.
  */
 export async function listAthleteActivities(
   accessToken: string,
-  { after, before, perPage = 200, maxPages = 3 }: ListActivitiesOptions = {},
+  { after, before, perPage = 200, maxPages = 5 }: ListActivitiesOptions = {},
 ): Promise<StravaActivity[]> {
   const all: StravaActivity[] = [];
   for (let page = 1; page <= maxPages; page++) {

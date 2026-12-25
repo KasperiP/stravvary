@@ -166,7 +166,7 @@ describe('buildTrainingContext recent history and route matching', () => {
     ];
     const ctx = buildTrainingContext(current, recent, NOW, null);
     assert.ok(ctx.same_route);
-    assert.equal(ctx.same_route.matches_28d, 2);
+    assert.equal(ctx.same_route.matches, 2);
     assert.equal(ctx.same_route.last.days_ago, 7);
     assert.equal(ctx.same_route.pace_delta_s_per_km, -10);
     assert.equal(ctx.same_route.hr_delta_bpm, -4);
@@ -248,6 +248,84 @@ describe('buildTrainingContext recent history and route matching', () => {
     assert.ok(ctx.milestones);
     assert.equal(ctx.milestones.longest_run_since_days, 68);
     assert.equal(ctx.milestones.fastest_10k_plus_since_days, undefined); // beaten 18 days ago
+  });
+
+  it('matches a route months back and flags the fastest run on it', () => {
+    const at = { start_latlng: tampere };
+    const current = run(1, '2026-07-08T10:00:00Z', {
+      ...at,
+      average_speed: 3.5,
+    });
+    const slow = [
+      run(2, '2026-02-08T10:00:00Z', at),
+      run(3, '2025-12-08T10:00:00Z', at),
+    ];
+    const route = (third: StravaActivity) =>
+      buildTrainingContext(current, [...slow, third], NOW, null, 400)
+        .same_route;
+    const best = route(run(4, '2025-10-08T10:00:00Z', at));
+    assert.equal(best?.matches, 3);
+    assert.equal(best?.last.days_ago, 150);
+    assert.equal(best?.fastest_of_matches, true);
+    const fast = run(4, '2025-10-08T10:00:00Z', { ...at, average_speed: 3.6 });
+    const twoBeaten = route(fast);
+    assert.equal(twoBeaten?.fastest_of_matches, undefined);
+    assert.equal(twoBeaten?.fastest_since_days, undefined);
+    slow.push(run(5, '2026-01-08T10:00:00Z', at));
+    assert.equal(route(fast)?.fastest_since_days, 273);
+  });
+
+  it('claims nothing for a slower run after a long break from the route', () => {
+    const at = { start_latlng: tampere };
+    const past = ['2026-04-01', '2026-03-01', '2026-02-01'].map((d, i) =>
+      run(i + 2, `${d}T10:00:00Z`, { ...at, average_speed: 3.6 }),
+    );
+    const current = run(1, '2026-07-08T10:00:00Z', at);
+    const match = buildTrainingContext(
+      current,
+      past,
+      NOW,
+      null,
+      400,
+    ).same_route;
+    assert.equal(match?.matches, 3);
+    assert.equal(match?.fastest_since_days, undefined);
+  });
+
+  it('drops an implausible HR comparison on the same route', () => {
+    const at = { start_latlng: tampere };
+    const current = run(1, '2026-07-08T10:00:00Z', {
+      ...at,
+      average_heartrate: 155,
+    });
+    const past = [
+      run(2, '2026-07-01T10:00:00Z', { ...at, average_heartrate: 98 }),
+    ];
+    const match = buildTrainingContext(current, past, NOW, null).same_route;
+    assert.equal(match?.hr_delta_bpm, null);
+    assert.equal(match?.last.avg_hr, undefined);
+  });
+
+  it('reports passing last year’s month only on the run that crosses it', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', { distance: 20_000 });
+    const lastJuly = run(2, '2025-07-31T10:00:00Z', { distance: 60_000 });
+    const passed = (km: number) =>
+      buildTrainingContext(
+        current,
+        [lastJuly, run(3, '2026-07-02T10:00:00Z', { distance: km * 1000 })],
+        NOW,
+        null,
+        400,
+      ).milestones?.passed_last_year_month_km;
+    assert.equal(passed(30), undefined); // 50 km, not there yet
+    assert.equal(passed(45), 60);
+    assert.equal(passed(70), undefined); // already past before this run
+  });
+
+  it('claims no milestones without any history', () => {
+    const current = run(1, '2026-07-08T10:00:00Z', { distance: 30_000 });
+    const ctx = buildTrainingContext(current, [], NOW, null, 400);
+    assert.equal(ctx.milestones, null);
   });
 
   it('caps a milestone at the history length when nothing beat it', () => {

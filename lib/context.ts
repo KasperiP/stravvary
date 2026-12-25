@@ -21,6 +21,7 @@ import {
   type LoadRatio,
 } from './metrics.js';
 import { paceMinPerKm, round } from './num.js';
+import type { SameRouteDetail } from './route.js';
 import { isRunSport, type StravaActivity } from './strava.js';
 
 const DAY_MS = 86_400_000;
@@ -42,7 +43,13 @@ const MIN_CADENCE_DELTA_SPM = 4;
 const MIN_MILESTONE_DAYS = 21;
 /** "Biggest week in N weeks" needs at least this many smaller prior weeks. */
 const MIN_MILESTONE_WEEKS = 4;
-const MAX_MILESTONE_WEEKS = 12;
+const MAX_MILESTONE_WEEKS = 52;
+/** Last year's month must hold at least this many run km to be worth passing. */
+const MIN_LAST_YEAR_MONTH_KM = 50;
+/** "Fastest on this route" must beat at least this many earlier runs on it. */
+const MIN_ROUTE_RANK_MATCHES = 3;
+/** Average HR further apart than this (bpm) on one route is a sensor fault. */
+const MAX_ROUTE_HR_DELTA_BPM = 35;
 const MILESTONE_MIN_DISTANCE_M = 10_000;
 /** Relative-effort threshold used to classify intensity when HR is unavailable. */
 const HIGH_SUFFER_SCORE = 100;
@@ -103,13 +110,17 @@ interface RecentRun {
 }
 
 /** The most recent run on (what looks like) the same route, and how this one compares. */
-interface SameRouteMatch {
-  /** How many rolling-28d runs matched the route. */
-  matches_28d: number;
+interface SameRouteMatch extends SameRouteDetail {
+  /** How many earlier runs in the fetched history matched the route. */
+  matches: number;
   last: { days_ago: number; pace: string | null; avg_hr?: number };
   /** This run's pace minus the last matching run's, s/km (negative = faster). */
   pace_delta_s_per_km: number | null;
   hr_delta_bpm: number | null;
+  /** Only ever true: no earlier match in the history was this fast. */
+  fastest_of_matches?: true;
+  /** Days since a match was at least this fast; only when it is a milestone. */
+  fastest_since_days?: number;
 }
 
 /**
@@ -123,6 +134,11 @@ interface Milestones {
   fastest_10k_plus_since_days?: number;
   /** This calendar week (so far) already exceeds this many prior weeks' run km. */
   biggest_week_since_weeks?: number;
+  /**
+   * The run km of this same calendar month last year, set only on the run that
+   * takes this month past it.
+   */
+  passed_last_year_month_km?: number;
 }
 
 export interface TrainingContext {
@@ -159,7 +175,7 @@ export interface TrainingContext {
   history_days: number;
   /** The last ~10 days before this activity, newest first. */
   recent_runs: RecentRun[];
-  /** Null when no rolling-28d run matched this route. */
+  /** Null when no earlier run in the history matched this route. */
   same_route: SameRouteMatch | null;
   /** Null when nothing about this run is a longer-horizon first. */
   milestones: Milestones | null;
@@ -241,7 +257,7 @@ export function buildTrainingContext(
       anchorWallMs,
       hrMaxRef,
     ),
-    same_route: findSameRoute(current, rolling28, anchorWallMs),
+    same_route: buildSameRoute(current, past, anchorWallMs),
     milestones: computeMilestones(
       current,
       past.filter((a) => inRange(a, anchorWallMs - historyDays * DAY_MS)),
@@ -440,29 +456,29 @@ function buildRecentRuns(
 }
 
 /**
- * Find rolling-28d runs on what looks like the same route — same start point
- * (within 300 m), same distance (±5 %) and similar climbing — and compare this
- * run to the most recent of them. The honest like-for-like comparison: same
- * loop, different day.
+ * Earlier runs on what looks like the same route — same start point (within
+ * 300 m), same distance (±5 %) and similar climbing — newest first.
  */
-function findSameRoute(
+export function findSameRouteRuns(
   current: StravaActivity,
-  rolling28: StravaActivity[],
-  anchorWallMs: number,
-): SameRouteMatch | null {
+  history: StravaActivity[],
+): StravaActivity[] {
   const sport = sportOf(current);
   const start = current.start_latlng;
   const dist = current.distance;
-  if (!sport || !start || !dist) return null;
+  const currentMs = activityWallMs(current);
+  if (!sport || !start || !dist || currentMs == null) return [];
   const climb = current.total_elevation_gain ?? 0;
   const climbSlack = Math.max(
     climb * SAME_ROUTE_ELEVATION_TOLERANCE,
     SAME_ROUTE_ELEVATION_SLACK_M,
   );
 
-  const matches = rolling28
+  return history
     .filter(
       (a) =>
+        a.id !== current.id &&
+        (activityWallMs(a) ?? Infinity) < currentMs &&
         sportOf(a) === sport &&
         a.start_latlng != null &&
         a.distance != null &&
@@ -471,11 +487,23 @@ function findSameRoute(
         Math.abs((a.total_elevation_gain ?? 0) - climb) <= climbSlack,
     )
     .sort((a, b) => (activityWallMs(b) ?? 0) - (activityWallMs(a) ?? 0));
+}
+
+/**
+ * Compare this run to the most recent one on the same route. The honest
+ * like-for-like comparison: same loop, different day.
+ */
+function buildSameRoute(
+  current: StravaActivity,
+  history: StravaActivity[],
+  anchorWallMs: number,
+): SameRouteMatch | null {
+  const matches = findSameRouteRuns(current, history);
   const last = matches[0];
   if (!last) return null;
 
   const out: SameRouteMatch = {
-    matches_28d: matches.length,
+    matches: matches.length,
     last: {
       days_ago: daysAgo(last, anchorWallMs),
       pace: paceMinPerKm(last.average_speed),
@@ -489,8 +517,24 @@ function findSameRoute(
         ? Math.round(current.average_heartrate - last.average_heartrate)
         : null,
   };
-  if (last.average_heartrate != null)
+  if (Math.abs(out.hr_delta_bpm ?? 0) > MAX_ROUTE_HR_DELTA_BPM)
+    out.hr_delta_bpm = null;
+  else if (last.average_heartrate != null)
     out.last.avg_hr = Math.round(last.average_heartrate);
+
+  const speed = current.average_speed ?? 0;
+  if (speed > 0 && matches.length >= MIN_ROUTE_RANK_MATCHES) {
+    // Newest first, so the index is how many runs in a row this one beat. A
+    // long gap since the route was last run is not a milestone by itself.
+    const beaten = matches.findIndex((a) => (a.average_speed ?? 0) >= speed);
+    const asFast = matches[beaten];
+    if (!asFast) {
+      out.fastest_of_matches = true;
+    } else if (beaten >= MIN_ROUTE_RANK_MATCHES) {
+      const since = daysAgo(asFast, anchorWallMs);
+      if (since >= MIN_MILESTONE_DAYS) out.fastest_since_days = since;
+    }
+  }
   return out;
 }
 
@@ -509,6 +553,8 @@ function computeMilestones(
   const sport = sportOf(current);
   if (!sport || !isRunSport(sport)) return null;
   const runs = history.filter((a) => isRunSport(sportOf(a)));
+  // No history (e.g. the list fetch failed) is not evidence of a first.
+  if (runs.length === 0) return null;
   const out: Milestones = {};
 
   const dist = current.distance ?? 0;
@@ -537,23 +583,39 @@ function computeMilestones(
 
   // Run km this calendar week (incl. this run) vs each prior full week.
   const historyStartMs = anchorWallMs - historyDays * DAY_MS;
-  const weekKm = (startMs: number, endMs: number): number =>
+  const kmBetween = (startMs: number, endMs: number): number =>
     runs
       .filter((a) => {
         const t = activityWallMs(a);
         return t != null && t >= startMs && t < endMs;
       })
       .reduce((km, a) => km + (a.distance ?? 0) / 1000, 0);
-  const thisWeek = weekKm(weekStartMs, anchorWallMs + 1) + dist / 1000;
+  const thisWeek = kmBetween(weekStartMs, anchorWallMs + 1) + dist / 1000;
   let smallerWeeks = 0;
   for (let k = 1; k <= MAX_MILESTONE_WEEKS; k++) {
     const start = weekStartMs - k * 7 * DAY_MS;
     if (start < historyStartMs) break;
-    if (weekKm(start, start + 7 * DAY_MS) >= thisWeek) break;
+    if (kmBetween(start, start + 7 * DAY_MS) >= thisWeek) break;
     smallerWeeks++;
   }
   if (smallerWeeks >= MIN_MILESTONE_WEEKS)
     out.biggest_week_since_weeks = smallerWeeks;
+
+  // This month vs the whole same month last year, reported once: on the run
+  // that crosses it.
+  const month = new Date(startOfMonthWallMs(anchorWallMs));
+  const y = month.getUTCFullYear() - 1;
+  const m = month.getUTCMonth();
+  if (Date.UTC(y, m, 1) >= historyStartMs) {
+    const lastYear = kmBetween(Date.UTC(y, m, 1), Date.UTC(y, m + 1, 1));
+    const before = kmBetween(month.getTime(), anchorWallMs + 1);
+    if (
+      lastYear >= MIN_LAST_YEAR_MONTH_KM &&
+      before <= lastYear &&
+      before + dist / 1000 > lastYear
+    )
+      out.passed_last_year_month_km = Math.round(lastYear);
+  }
 
   return Object.keys(out).length > 0 ? out : null;
 }

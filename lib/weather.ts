@@ -113,6 +113,29 @@ export function formatWeatherLine(w: WeatherSummary): string {
   return `${w.emoji} ${parts.join(' ')}`;
 }
 
+/** Weather read back from the line written into an earlier run's description. */
+export interface PastWeather {
+  temperature_c: number;
+  wind_ms: number;
+  conditions: string;
+  /** No rain, sleet or snow. */
+  dry: boolean;
+}
+
+/** The inverse of `formatWeatherLine`, found anywhere in a description. */
+export function parseWeatherLine(
+  description: string | null | undefined,
+): PastWeather | null {
+  const m = description?.match(/([−-]?\d+) °C, (.+?) 💨 (\d+) m\/s(.*)/u);
+  if (!m?.[1] || !m[2] || !m[3]) return null;
+  return {
+    temperature_c: Number(m[1].replace('−', '-')),
+    wind_ms: Number(m[3]),
+    conditions: m[2],
+    dry: /Ei (lumi)?sadetta/.test(m[4] ?? ''),
+  };
+}
+
 // --- FMI fetch/parse -------------------------------------------------------
 
 interface HourRecord {

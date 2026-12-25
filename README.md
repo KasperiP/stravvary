@@ -12,7 +12,7 @@ It uses **Strava Webhooks** to automatically detect newly uploaded runs. After e
 2. The function acks within Strava's 2-second limit, then continues in the background (`waitUntil`):
    - refreshes your Strava access token
    - fetches the activity and **skips it unless it's a run** (`Run`/`TrailRun`/`VirtualRun`)
-   - pulls this run's heart-rate zones, your last ~13 weeks of activities and the previous three runs' details to build a training context (weekly/monthly load, a rolling 28-day baseline, the last 10 days run by run, a same-route comparison, longer-horizon milestones) — about eight Strava calls per run
+   - pulls this run's heart-rate zones, your last ~13 months of activities and the details of the previous three runs and the last run on the same route to build a training context (weekly/monthly load, a rolling 28-day baseline, the last 10 days run by run, a same-route comparison, longer-horizon milestones) — about ten Strava calls per run
    - asks Claude for a short Finnish coaching analysis of the run in that context; the earlier runs' analyses are passed along so each new one picks a fresh angle instead of repeating the last
    - appends it to the description, marked with ⚙️ so it never double-processes
 

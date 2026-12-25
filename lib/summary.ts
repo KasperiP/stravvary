@@ -3,8 +3,13 @@
 // description block. The Claude call itself stays with the callers (preview
 // captures the payload between gather and generate). No Telegram, no fs.
 
-import { buildTrainingContext, type TrainingContext } from './context.js';
+import {
+  buildTrainingContext,
+  findSameRouteRuns,
+  type TrainingContext,
+} from './context.js';
 import type { PreviousSummary, SummaryExtras } from './claude.js';
+import { compareSameRoute } from './route.js';
 import {
   getActivity,
   getActivityStreams,
@@ -20,9 +25,10 @@ import { analyzeStreams, type StreamMetrics } from './streams.js';
 import { formatWeatherLine, type WeatherSummary } from './weather.js';
 
 // History to fetch for the training context: the calendar month and rolling
-// 28-day baseline need ~5 weeks; the longer tail feeds the milestone facts
-// ("longest run in 90 days", "biggest week in 8 weeks").
-const CONTEXT_WINDOW_DAYS = 90;
+// 28-day baseline need ~5 weeks; the longer tail feeds the milestone and
+// same-route facts. A year plus a month, so that the whole of this calendar
+// month last year is always covered.
+const CONTEXT_WINDOW_DAYS = 400;
 
 // How many earlier runs' summaries the model sees, so it can avoid repeating
 // their angle/phrasing and refer back to them. Each costs one Strava call.
@@ -53,8 +59,7 @@ interface GatherOptions {
 }
 
 /**
- * Pull recent-training context (name + last ~5 weeks, covering the calendar
- * week/month to date and a rolling 28-day baseline), this run's HR time-in-zone,
+ * Pull recent-training context (name + a bit over a year of activities), this run's HR time-in-zone,
  * the athlete's configured zone boundaries and the raw streams so the summary
  * can reason about patterns and intensity, not just this one workout. All
  * best-effort: if any call fails we still generate a summary from whatever
@@ -68,7 +73,23 @@ export async function gatherSummaryInputs(
 ): Promise<SummaryInputs> {
   const now = options.now ?? new Date();
   const onWarn = options.onWarn ?? (() => {});
-  const after = Math.floor(now.getTime() / 1000) - CONTEXT_WINDOW_DAYS * 86_400;
+  // Anchored to the run, not to now, so replaying an old one sees a full window.
+  const startMs = Date.parse(activity.start_date ?? '') || now.getTime();
+  const after = Math.floor(startMs / 1000) - CONTEXT_WINDOW_DAYS * 86_400;
+
+  // The last same-route run is often also one of the previous few: fetch once.
+  const details = new Map<number, Promise<StravaActivity | null>>();
+  const fetchDetail = (id: number): Promise<StravaActivity | null> => {
+    let detail = details.get(id);
+    if (!detail) {
+      detail = getActivity(id, accessToken).catch((err: unknown) => {
+        onWarn(`Could not fetch previous activity ${id}`, err);
+        return null;
+      });
+      details.set(id, detail);
+    }
+    return detail;
+  };
 
   const recentPromise = listAthleteActivities(accessToken, { after }).catch(
     (err: unknown) => {
@@ -76,42 +97,61 @@ export async function gatherSummaryInputs(
       return [] as StravaActivity[];
     },
   );
-  // Previous runs' details (for their summaries) depend on the list, but run
-  // alongside the other fetches rather than after all of them.
+  // Earlier runs' details depend on the list, but run alongside the other
+  // fetches rather than after all of them.
   const previousPromise = recentPromise.then((recent) =>
-    fetchPreviousSummaries(activity, recent, accessToken, onWarn),
+    fetchPreviousSummaries(activity, recent, fetchDetail),
   );
+  const sameRoutePromise = recentPromise.then((recent) => {
+    const last = findSameRouteRuns(activity, recent)[0];
+    return last ? fetchDetail(last.id) : null;
+  });
 
-  const [athlete, recent, zones, athleteHrZones, streams, previousSummaries] =
-    await Promise.all([
-      getAthlete(accessToken).catch((err: unknown) => {
-        onWarn('Could not fetch athlete profile', err);
-        return null;
-      }),
-      recentPromise,
-      getActivityZones(activityId, accessToken).catch((err: unknown) => {
-        onWarn('Could not fetch HR zones', err);
-        return null;
-      }),
-      getAthleteZones(accessToken).catch((err: unknown) => {
-        onWarn('Could not fetch athlete zones', err);
-        return null;
-      }),
-      getActivityStreams(activityId, accessToken).catch((err: unknown) => {
-        onWarn('Could not fetch streams', err);
-        return null;
-      }),
-      previousPromise,
-    ]);
+  const [
+    athlete,
+    recent,
+    zones,
+    athleteHrZones,
+    streams,
+    previousSummaries,
+    lastSameRoute,
+  ] = await Promise.all([
+    getAthlete(accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch athlete profile', err);
+      return null;
+    }),
+    recentPromise,
+    getActivityZones(activityId, accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch HR zones', err);
+      return null;
+    }),
+    getAthleteZones(accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch athlete zones', err);
+      return null;
+    }),
+    getActivityStreams(activityId, accessToken).catch((err: unknown) => {
+      onWarn('Could not fetch streams', err);
+      return null;
+    }),
+    previousPromise,
+    sameRoutePromise,
+  ]);
+
+  const context = buildTrainingContext(
+    activity,
+    recent,
+    now,
+    resolveRunnerDob(),
+    CONTEXT_WINDOW_DAYS,
+  );
+  if (context.same_route && lastSameRoute)
+    Object.assign(
+      context.same_route,
+      compareSameRoute(activity, lastSameRoute, options.weather ?? null),
+    );
 
   return {
-    context: buildTrainingContext(
-      activity,
-      recent,
-      now,
-      resolveRunnerDob(),
-      CONTEXT_WINDOW_DAYS,
-    ),
+    context,
     extras: {
       athleteFirstName: athlete?.firstname,
       timeInZones: zones,
@@ -162,8 +202,7 @@ function buildFinisher(hasWeather: boolean, usedAi: boolean): string {
 async function fetchPreviousSummaries(
   current: StravaActivity,
   recent: StravaActivity[],
-  accessToken: string,
-  onWarn: (message: string, error: unknown) => void,
+  fetchDetail: (id: number) => Promise<StravaActivity | null>,
 ): Promise<PreviousSummary[]> {
   const currentMs = Date.parse(current.start_date ?? '');
   const earlier = recent
@@ -178,14 +217,7 @@ async function fetchPreviousSummaries(
     )
     .slice(0, PREVIOUS_SUMMARIES);
 
-  const details = await Promise.all(
-    earlier.map((a) =>
-      getActivity(a.id, accessToken).catch((err: unknown) => {
-        onWarn(`Could not fetch previous activity ${a.id}`, err);
-        return null;
-      }),
-    ),
-  );
+  const details = await Promise.all(earlier.map((a) => fetchDetail(a.id)));
 
   const out: PreviousSummary[] = [];
   for (const d of details) {
